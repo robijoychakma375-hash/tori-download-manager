@@ -75,7 +75,11 @@ pub async fn download_managed_media(
         }
     } else if parsed_target_url
         .host_str()
-        .map(|h| h.eq_ignore_ascii_case("player.vimeo.com") || h.eq_ignore_ascii_case("vimeo.com") || h.to_ascii_lowercase().ends_with(".vimeo.com"))
+        .map(|h| {
+            h.eq_ignore_ascii_case("player.vimeo.com")
+                || h.eq_ignore_ascii_case("vimeo.com")
+                || h.to_ascii_lowercase().ends_with(".vimeo.com")
+        })
         .unwrap_or(false)
     {
         args.push("--referer".to_string());
@@ -124,9 +128,10 @@ pub async fn download_managed_media(
     }
 
     tracing::info!(
-        "[Managed Resolver] Launching yt-dlp download for job '{}': {:?}",
+        "[Managed Resolver] Launching yt-dlp download for job '{}' (url={}, args_count={})",
         job.id,
-        args
+        crate::v2::security::redact_url_for_log(&job.url),
+        args.len()
     );
 
     let mut child = cmd
@@ -353,7 +358,9 @@ pub fn escape_ytdlp_output_template(path: &str) -> String {
 pub fn validate_format_id(fmt: &str) -> Result<String> {
     let trimmed = fmt.trim();
     if trimmed.is_empty() {
-        return Err(EngineError::Other("Format selector must not be empty".into()));
+        return Err(EngineError::Other(
+            "Format selector must not be empty".into(),
+        ));
     }
     if trimmed.starts_with('-') {
         return Err(EngineError::Other(
@@ -547,10 +554,7 @@ pub(crate) fn is_ytdlp_partial_for_stem(stem: &str, file_name: &str) -> bool {
     }
     // Match yt-dlp intermediate split stream pattern: `.f<digits>[.<ext>]` (e.g. `.f137.mp4`, `.f251.webm`)
     if let Some(after_f) = lower_rest.strip_prefix(".f") {
-        let digit_len = after_f
-            .bytes()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
+        let digit_len = after_f.bytes().take_while(|b| b.is_ascii_digit()).count();
         if digit_len > 0 {
             let suffix = &after_f[digit_len..];
             if suffix.starts_with('.') && suffix.len() > 1 {
@@ -733,7 +737,10 @@ mod tests {
 
         assert!(user_flac.exists(), "song.flac must NOT be deleted");
         assert!(user_final.exists(), "song.final.mkv must NOT be deleted");
-        assert!(user_other.exists(), "song_remastered.flac must NOT be deleted");
+        assert!(
+            user_other.exists(),
+            "song_remastered.flac must NOT be deleted"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

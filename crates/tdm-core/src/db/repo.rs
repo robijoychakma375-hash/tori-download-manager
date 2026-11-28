@@ -1,10 +1,45 @@
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::error::Result;
+use crate::db::migrations::{
+    inspect_orphan_parity, migrate_database, MigrationOptions, MigrationReport, OrphanParityReport,
+};
+use crate::error::{EngineError, Result};
 use crate::types::{ChunkRecord, DownloadJob, JobState, JobType, Priority};
+use crate::v2::error::FailureInfo;
+use crate::v2::plan::TaskPlan;
+use crate::v2::state::{RunId, TaskStage};
+use crate::v2::task::DownloadTaskV2;
+
+/// Additive V2 metadata update applied to an existing `downloads` row without breaking
+/// legacy `v1.0.9` columns.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TaskV2PersistencePatch {
+    pub v2_stage: Option<TaskStage>,
+    pub task_plan: Option<TaskPlan>,
+    pub failure_info: Option<Option<FailureInfo>>,
+    pub resume_policy: Option<String>,
+    pub max_connections: Option<u8>,
+    pub collision_policy: Option<String>,
+    pub temp_dir: Option<String>,
+    pub progress_seq: Option<u64>,
+    pub run_id: Option<RunId>,
+}
+
+/// Persistent audit checkpoint stored in the additive `task_processing_steps` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessingStepRecord {
+    pub download_id: String,
+    pub step_order: i32,
+    pub step_kind: String,
+    pub status: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error_message: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct Database {
@@ -13,31 +48,85 @@ pub struct Database {
 
 impl Database {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        crate::db::schema::initialize_database(&conn)?;
+        let (db, _) = Self::open_with_options(path, &MigrationOptions::default())?;
+        Ok(db)
+    }
+
+    /// Opens an on-disk SQLite database with explicit migration options (pre-migration snapshots,
+    /// production directory guard, and deterministic rollback testing).
+    pub fn open_with_options<P: AsRef<Path>>(
+        path: P,
+        options: &MigrationOptions,
+    ) -> Result<(Self, MigrationReport)> {
+        let mut conn = Connection::open(path.as_ref())?;
+        let report = migrate_database(&mut conn, Some(path.as_ref()), options)?;
+        Ok((
+            Self {
+                conn: Arc::new(Mutex::new(conn)),
+            },
+            report,
+        ))
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let mut conn = Connection::open_in_memory()?;
+        crate::db::schema::initialize_database(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
     }
 
-    pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
-        crate::db::schema::initialize_database(&conn)?;
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| EngineError::Other("SQLite connection mutex poisoned".to_string()))
     }
 
     pub(crate) fn with_conn<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> rusqlite::Result<R>,
     {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         Ok(f(&conn)?)
     }
 
+    pub fn schema_version(&self) -> Result<i32> {
+        let conn = self.lock_conn()?;
+        let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        Ok(v)
+    }
+
+    pub fn recorded_migrations(&self) -> Result<Vec<i32>> {
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare("SELECT version FROM schema_migrations ORDER BY version ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, i32>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn inspect_orphan_parity(&self) -> Result<OrphanParityReport> {
+        let conn = self.lock_conn()?;
+        inspect_orphan_parity(&conn)
+    }
+
+    /// Runs an arbitrary atomic `BEGIN IMMEDIATE` transaction closure safely.
+    pub fn with_immediate_transaction<F, R>(&self, f: F) -> Result<R>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<R>,
+    {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     pub fn insert_job(&self, job: &DownloadJob) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO downloads (
                 id, url, resolved_url, filename, target_path, temp_path,
@@ -79,7 +168,7 @@ impl Database {
         state: JobState,
         error_message: Option<&str>,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE downloads SET state = ?1, error_message = ?2, updated_at = ?3 WHERE id = ?4",
@@ -89,13 +178,8 @@ impl Database {
     }
 
     /// Synchronize filename and target_path when post-processing/muxing changes container extension.
-    pub fn update_job_location(
-        &self,
-        id: &str,
-        filename: &str,
-        target_path: &str,
-    ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+    pub fn update_job_location(&self, id: &str, filename: &str, target_path: &str) -> Result<()> {
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE downloads SET filename = ?1, target_path = ?2, updated_at = ?3 WHERE id = ?4",
@@ -115,7 +199,7 @@ impl Database {
         is_resumable: bool,
         chunk_count: usize,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE downloads SET
@@ -142,7 +226,7 @@ impl Database {
     }
 
     pub fn save_chunks(&self, chunks: &[ChunkRecord]) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         for chunk in chunks {
             tx.execute(
@@ -169,7 +253,7 @@ impl Database {
     }
 
     pub fn get_chunks(&self, download_id: &str) -> Result<Vec<ChunkRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, download_id, chunk_index, start_byte, end_byte, written_bytes, is_complete
              FROM download_chunks
@@ -203,7 +287,7 @@ impl Database {
         written_bytes: u64,
         is_complete: bool,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute(
             "UPDATE download_chunks
              SET written_bytes = ?1, is_complete = ?2
@@ -214,7 +298,7 @@ impl Database {
     }
 
     pub fn update_downloaded_bytes(&self, id: &str, downloaded_bytes: u64) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE downloads SET downloaded_bytes = ?1, updated_at = ?2 WHERE id = ?3",
@@ -224,7 +308,7 @@ impl Database {
     }
 
     pub fn update_thumbnail_url(&self, id: &str, thumbnail_url: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE downloads SET thumbnail_url = ?1, updated_at = ?2 WHERE id = ?3",
@@ -234,7 +318,7 @@ impl Database {
     }
 
     pub fn get_job(&self, id: &str) -> Result<Option<DownloadJob>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT
                 id, url, resolved_url, filename, target_path, temp_path,
@@ -297,7 +381,7 @@ impl Database {
     }
 
     pub fn get_next_queued_job(&self) -> Result<Option<DownloadJob>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT
                 id, url, resolved_url, filename, target_path, temp_path,
@@ -370,7 +454,7 @@ impl Database {
     }
 
     pub fn list_jobs(&self) -> Result<Vec<DownloadJob>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT
                 id, url, resolved_url, filename, target_path, temp_path,
@@ -436,7 +520,7 @@ impl Database {
     }
 
     pub fn reset_job_for_restart(&self, download_id: &str) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         tx.execute(
             "DELETE FROM download_chunks WHERE download_id = ?1",
@@ -451,12 +535,14 @@ impl Database {
     }
 
     pub fn delete_job(&self, download_id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let _ = conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "DELETE FROM download_chunks WHERE download_id = ?1",
             params![download_id],
-        );
-        conn.execute("DELETE FROM downloads WHERE id = ?1", params![download_id])?;
+        )?;
+        tx.execute("DELETE FROM downloads WHERE id = ?1", params![download_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -469,7 +555,7 @@ impl Database {
         split_start: u64,
         original_end: u64,
     ) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
 
         // 1. Truncate the original chunk's end_byte
@@ -497,7 +583,7 @@ impl Database {
     }
 
     pub fn update_priority(&self, download_id: &str, priority: Priority) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE downloads SET priority = ?1, updated_at = ?2 WHERE id = ?3",
@@ -507,7 +593,7 @@ impl Database {
     }
 
     pub fn reconcile_on_startup(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
 
         // 0. Synchronize downloads.downloaded_bytes from chunk progress so interrupted multi-chunk
@@ -553,7 +639,7 @@ impl Database {
         id: &str,
         scheduled_at: Option<chrono::DateTime<Utc>>,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();
         let sched_str = scheduled_at.map(|t| t.to_rfc3339());
         let new_state = if scheduled_at.is_some() {
@@ -572,7 +658,7 @@ impl Database {
     }
 
     pub fn get_earliest_scheduled_time(&self) -> Result<Option<chrono::DateTime<Utc>>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT scheduled_at FROM downloads
              WHERE state = 'scheduled' AND scheduled_at IS NOT NULL
@@ -595,7 +681,7 @@ impl Database {
     }
 
     pub fn admit_due_scheduled_jobs(&self, now: chrono::DateTime<Utc>) -> Result<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now_str = now.to_rfc3339();
 
         let mut stmt = conn.prepare(
@@ -630,7 +716,7 @@ impl Database {
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT value FROM engine_settings WHERE key = ?1")?;
         let mut rows = stmt.query(params![key])?;
         if let Some(row) = rows.next()? {
@@ -642,7 +728,7 @@ impl Database {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO engine_settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = ?2",
@@ -652,7 +738,7 @@ impl Database {
     }
 
     pub fn get_all_settings(&self) -> Result<std::collections::HashMap<String, String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT key, value FROM engine_settings")?;
         let mut rows = stmt.query([])?;
         let mut map = std::collections::HashMap::new();
@@ -665,7 +751,7 @@ impl Database {
     }
 
     pub fn delete_setting(&self, key: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute("DELETE FROM engine_settings WHERE key = ?1", params![key])?;
         Ok(())
     }
@@ -678,7 +764,7 @@ impl Database {
         &self,
         cache_key: &str,
     ) -> Result<Option<crate::resolver::models::MediaMetadata>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().timestamp();
 
         let mut stmt = conn.prepare(
@@ -742,7 +828,7 @@ impl Database {
         metadata: &crate::resolver::models::MediaMetadata,
         ttl_secs: u64,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().timestamp();
         let expires_at = now + (ttl_secs as i64);
 
@@ -800,7 +886,7 @@ impl Database {
     }
 
     pub fn invalidate_format_cache(&self, cache_key: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         conn.execute(
             "DELETE FROM format_metadata_cache WHERE cache_key = ?1",
             params![cache_key],
@@ -809,7 +895,7 @@ impl Database {
     }
 
     pub fn purge_expired_format_cache(&self) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let now = Utc::now().timestamp();
         let n = conn.execute(
             "DELETE FROM format_metadata_cache WHERE expires_at <= ?1",
@@ -819,11 +905,210 @@ impl Database {
     }
 
     pub fn format_cache_count(&self) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn()?;
         let count: usize =
             conn.query_row("SELECT count(*) FROM format_metadata_cache", [], |r| {
                 r.get(0)
             })?;
         Ok(count)
+    }
+
+    // ---------------------------------------------------------------------------
+    // Download System V2 Persistence & Legacy Compatibility Readers (Gate 38.1)
+    // ---------------------------------------------------------------------------
+
+    /// Reads a download row as `DownloadTaskV2`, combining legacy `v1.0.9` columns with
+    /// optional V2 additive columns (`v2_stage`, `task_plan_json`, `failure_info_json`, `run_id`).
+    pub fn get_task_v2(&self, id: &str) -> Result<Option<DownloadTaskV2>> {
+        let Some(job) = self.get_job(id)? else {
+            return Ok(None);
+        };
+        let mut task = DownloadTaskV2::from_legacy_job(&job)?;
+        let conn = self.lock_conn()?;
+        type TaskV2MetaRow = (Option<String>, Option<String>, Option<String>, Option<i64>);
+        let meta: Option<TaskV2MetaRow> = conn
+            .query_row(
+                "SELECT v2_stage, task_plan_json, failure_info_json, run_id
+                 FROM downloads WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+
+        if let Some((stage_opt, plan_opt, fail_opt, run_opt)) = meta {
+            if let Some(s) = stage_opt {
+                if let Ok(parsed_stage) = s.parse::<TaskStage>() {
+                    task.stage = parsed_stage;
+                }
+            }
+            if let Some(plan_json) = plan_opt {
+                if let Ok(plan) = serde_json::from_str::<TaskPlan>(&plan_json) {
+                    task.compatibility_version = plan.plan_version();
+                    task.resume_capability = plan.resume_capability();
+                    task.max_retries = plan.retry_policy().max_retries;
+                    task.processing_requirements = plan.output_plan().processing_steps.clone();
+                    task.plan = Some(plan);
+                }
+            }
+            if let Some(fail_json) = fail_opt {
+                if let Ok(info) = serde_json::from_str::<FailureInfo>(&fail_json) {
+                    task.failure_info = Some(info);
+                }
+            }
+            if let Some(r_val) = run_opt {
+                if r_val > 0 {
+                    if let Some(run_id) = RunId::new(r_val as u64) {
+                        task.run_id = run_id;
+                    }
+                }
+            }
+        }
+        Ok(Some(task))
+    }
+
+    /// Lists all tasks projected into `DownloadTaskV2`, preserving historical `v1.0.9` rows cleanly.
+    pub fn list_tasks_v2(&self) -> Result<Vec<DownloadTaskV2>> {
+        let jobs = self.list_jobs()?;
+        let mut out = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            if let Some(task) = self.get_task_v2(&job.id)? {
+                out.push(task);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Atomically persists V2 additive metadata columns for a task row (`BEGIN IMMEDIATE`).
+    pub fn apply_task_v2_patch(&self, id: &str, patch: &TaskV2PersistencePatch) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = Utc::now().to_rfc3339();
+
+        if let Some(stage) = patch.v2_stage {
+            tx.execute(
+                "UPDATE downloads SET v2_stage = ?1, updated_at = ?2 WHERE id = ?3",
+                params![stage.as_str(), now, id],
+            )?;
+        }
+        if let Some(ref plan) = patch.task_plan {
+            let plan_json = serde_json::to_string(plan)
+                .map_err(|e| EngineError::Other(format!("Failed to serialize TaskPlan: {}", e)))?;
+            tx.execute(
+                "UPDATE downloads SET task_plan_json = ?1, resume_policy = ?2, max_connections = ?3, collision_policy = ?4, temp_dir = ?5, updated_at = ?6 WHERE id = ?7",
+                params![
+                    plan_json,
+                    plan.resume_capability().as_str(),
+                    plan.max_connections() as i64,
+                    plan.output_plan().collision_policy.as_str(),
+                    plan.output_plan().temp_path.to_string_lossy().to_string(),
+                    now,
+                    id,
+                ],
+            )?;
+        }
+        if let Some(ref fail_opt) = patch.failure_info {
+            let fail_json = match fail_opt {
+                Some(info) => Some(serde_json::to_string(info).map_err(|e| {
+                    EngineError::Other(format!("Failed to serialize FailureInfo: {}", e))
+                })?),
+                None => None,
+            };
+            tx.execute(
+                "UPDATE downloads SET failure_info_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![fail_json, now, id],
+            )?;
+        }
+        if let Some(ref resume_policy) = patch.resume_policy {
+            tx.execute(
+                "UPDATE downloads SET resume_policy = ?1, updated_at = ?2 WHERE id = ?3",
+                params![resume_policy, now, id],
+            )?;
+        }
+        if let Some(max_conn) = patch.max_connections {
+            tx.execute(
+                "UPDATE downloads SET max_connections = ?1, updated_at = ?2 WHERE id = ?3",
+                params![max_conn as i64, now, id],
+            )?;
+        }
+        if let Some(ref collision) = patch.collision_policy {
+            tx.execute(
+                "UPDATE downloads SET collision_policy = ?1, updated_at = ?2 WHERE id = ?3",
+                params![collision, now, id],
+            )?;
+        }
+        if let Some(ref temp_dir) = patch.temp_dir {
+            tx.execute(
+                "UPDATE downloads SET temp_dir = ?1, updated_at = ?2 WHERE id = ?3",
+                params![temp_dir, now, id],
+            )?;
+        }
+        if let Some(seq) = patch.progress_seq {
+            tx.execute(
+                "UPDATE downloads SET progress_seq = ?1, updated_at = ?2 WHERE id = ?3",
+                params![seq as i64, now, id],
+            )?;
+        }
+        if let Some(run_id) = patch.run_id {
+            tx.execute(
+                "UPDATE downloads SET run_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![run_id.value() as i64, now, id],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn upsert_processing_step(&self, step: &ProcessingStepRecord) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO task_processing_steps (
+                download_id, step_order, step_kind, status, started_at, finished_at, error_message
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(download_id, step_order) DO UPDATE SET
+                step_kind = excluded.step_kind,
+                status = excluded.status,
+                started_at = excluded.started_at,
+                finished_at = excluded.finished_at,
+                error_message = excluded.error_message",
+            params![
+                step.download_id,
+                step.step_order,
+                step.step_kind,
+                step.status,
+                step.started_at,
+                step.finished_at,
+                step.error_message,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_processing_steps(&self, download_id: &str) -> Result<Vec<ProcessingStepRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT download_id, step_order, step_kind, status, started_at, finished_at, error_message
+             FROM task_processing_steps
+             WHERE download_id = ?1
+             ORDER BY step_order ASC",
+        )?;
+        let rows = stmt.query_map(params![download_id], |r| {
+            Ok(ProcessingStepRecord {
+                download_id: r.get(0)?,
+                step_order: r.get(1)?,
+                step_kind: r.get(2)?,
+                status: r.get(3)?,
+                started_at: r.get(4)?,
+                finished_at: r.get(5)?,
+                error_message: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 }

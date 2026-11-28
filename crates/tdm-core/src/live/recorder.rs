@@ -71,7 +71,9 @@ pub async fn record_live_stream(
     let trimmed_url = job.url.trim();
     if trimmed_url.is_empty()
         || trimmed_url.starts_with('-')
-        || trimmed_url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || trimmed_url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(EngineError::InvalidUrl(
             "Invalid live stream URL: empty, leading '-', or whitespace/control characters rejected."
@@ -156,10 +158,10 @@ pub async fn record_live_stream(
         .stderr(std::process::Stdio::piped());
 
     tracing::info!(
-        "[Live Recorder] Starting FFmpeg process for job '{}' ({:?}): {:?}",
+        "[Live Recorder] Starting FFmpeg process for job '{}' ({:?}, url={})",
         job.id,
         protocol,
-        cmd
+        crate::v2::security::redact_url_for_log(trimmed_url)
     );
 
     let mut child = cmd

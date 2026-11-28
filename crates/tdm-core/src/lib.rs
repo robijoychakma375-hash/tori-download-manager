@@ -8,8 +8,9 @@ pub mod resolver;
 pub mod tools;
 pub mod torrent;
 pub mod types;
+pub mod v2;
 
-pub use db::Database;
+pub use db::{AsyncDatabase, Database};
 pub use engine::{
     apply_referer, apply_user_agent, is_close_to_tray_enabled_from_settings, playlist_format_ext,
     sanitize_and_validate_referer, sanitize_and_validate_user_agent, sanitize_filename,
