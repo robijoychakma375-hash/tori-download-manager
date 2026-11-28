@@ -461,19 +461,31 @@ impl DownloadTaskPlanner {
                     },
                 }
             }
-            OutputProfile::AudioExtract => RuntimeExecutionAssessment {
-                capability: RuntimeExecutionCapability::RequiresFutureEngine,
-                can_start_now: false,
-                can_queue: false,
-                can_schedule: false,
-                supports_custom_connections: false,
-                max_supported_connections: 1,
-                runtime_adapter: None,
-                target_gate: Some("Gate 38.6".to_string()),
-                missing_tools: Vec::new(),
-                reason: "V2 audio extraction and FFmpeg conversion planning succeeded, but execution is gated until Gate 38.6 (Media Processing Pipeline) to prevent silent downgrade or format mismatch."
-                    .to_string(),
-            },
+            OutputProfile::AudioExtract => {
+                let is_scheduled = task.scheduled_at().is_some();
+                RuntimeExecutionAssessment {
+                    capability: if is_scheduled {
+                        RuntimeExecutionCapability::QueueableForSupportedRuntime
+                    } else {
+                        RuntimeExecutionCapability::ExecutableNow
+                    },
+                    can_start_now: !is_scheduled,
+                    can_queue: true,
+                    can_schedule: true,
+                    supports_custom_connections: false,
+                    max_supported_connections: 1,
+                    runtime_adapter: Some("v2_media_processing_engine".to_string()),
+                    target_gate: None,
+                    missing_tools: Vec::new(),
+                    reason: if is_scheduled {
+                        "Validated audio extraction plan is ready to be scheduled on the V2 media processing engine."
+                            .to_string()
+                    } else {
+                        "Validated audio extraction plan is executable now with verified FFmpeg audio conversion."
+                            .to_string()
+                    },
+                }
+            }
             OutputProfile::LiveCapture => RuntimeExecutionAssessment {
                 capability: RuntimeExecutionCapability::RequiresFutureEngine,
                 can_start_now: false,
@@ -482,42 +494,36 @@ impl DownloadTaskPlanner {
                 supports_custom_connections: false,
                 max_supported_connections: 1,
                 runtime_adapter: None,
-                target_gate: Some("Gate 38.5".to_string()),
+                target_gate: Some("Gate 38.7".to_string()),
                 missing_tools: Vec::new(),
-                reason: "V2 live stream capture execution is gated until Gate 38.5–38.6."
+                reason: "V2 live stream capture execution is gated until Gate 38.7."
                     .to_string(),
             },
             OutputProfile::Video => {
-                let (target_gate, detail) = if matches!(
-                    task.transfer_strategy(),
-                    TransferStrategy::HlsSegmented | TransferStrategy::DashSegmented
-                ) {
-                    (
-                        "Gate 38.5",
-                        "V2 HLS/DASH variant-bound segmented transfer execution is scheduled for Gate 38.5; planning is verified, while Start Download and Queue remain disabled to avoid legacy format overrides.",
-                    )
-                } else if processing.decision.requires_ffmpeg() {
-                    (
-                        "Gate 38.6",
-                        "V2 strict FFmpeg stream-copy muxing/remuxing/transcoding execution is scheduled for Gate 38.6; planning is verified, while Start Download and Queue remain disabled to avoid silent container or format drift.",
-                    )
-                } else {
-                    (
-                        "Gate 38.5",
-                        "V2 strict media transfer execution is scheduled for Gate 38.5; planning is verified, while Start Download and Queue remain disabled to prevent forwarding strict V2 plans into the legacy best-fallback downloader.",
-                    )
-                };
+                let is_scheduled = task.scheduled_at().is_some();
+                let supports_multi = task.transfer_strategy() == TransferStrategy::HttpMultiChunk;
+                let max_conns = task.transfer_strategy().max_supported_connections();
                 RuntimeExecutionAssessment {
-                    capability: RuntimeExecutionCapability::RequiresFutureEngine,
-                    can_start_now: false,
-                    can_queue: false,
-                    can_schedule: false,
-                    supports_custom_connections: false,
-                    max_supported_connections: 1,
-                    runtime_adapter: None,
-                    target_gate: Some(target_gate.to_string()),
+                    capability: if is_scheduled {
+                        RuntimeExecutionCapability::QueueableForSupportedRuntime
+                    } else {
+                        RuntimeExecutionCapability::ExecutableNow
+                    },
+                    can_start_now: !is_scheduled,
+                    can_queue: true,
+                    can_schedule: true,
+                    supports_custom_connections: supports_multi,
+                    max_supported_connections: max_conns,
+                    runtime_adapter: Some("v2_media_processing_engine".to_string()),
+                    target_gate: None,
                     missing_tools: Vec::new(),
-                    reason: detail.to_string(),
+                    reason: if is_scheduled {
+                        "Validated video plan is ready to be scheduled on the V2 media processing engine."
+                            .to_string()
+                    } else {
+                        "Validated video format plan is executable now with verified stream remuxing and FFprobe integrity check."
+                            .to_string()
+                    },
                 }
             }
             _ => RuntimeExecutionAssessment {

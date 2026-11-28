@@ -12,39 +12,6 @@ use crate::v2::capabilities::CollisionPolicy;
 use crate::v2::error::V2Error;
 use crate::v2::validation::is_reparse_point_or_symlink;
 
-#[cfg(windows)]
-mod win_atomic {
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x00000001;
-    const MOVEFILE_COPY_ALLOWED: u32 = 0x00000002;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x00000008;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn MoveFileExW(
-            lpExistingFileName: *const u16,
-            lpNewFileName: *const u16,
-            dwFlags: u32,
-        ) -> i32;
-    }
-
-    pub fn atomic_move_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-        let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
-        let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-
-        let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH;
-        let ret = unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), flags) };
-
-        if ret == 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
-    }
-}
-
 /// Durable file writer managing temporary `.tdm-part` downloads.
 #[derive(Debug, Clone)]
 pub struct DurableFileWriter {
@@ -174,90 +141,22 @@ impl DurableFileWriter {
     /// Performs atomic publication of the temporary `.tdm-part` file to `target_path`.
     ///
     /// Respects the configured `CollisionPolicy`:
-    /// - `Overwrite`: Atomically replaces `target_path` using `MoveFileExW` without deleting target first.
+    /// - `Overwrite`: Atomically replaces `target_path` using same-volume `MoveFileExW` without deleting target first.
     /// - `AutoRename`: Generates a collision-safe filename `file (1).ext` if `target_path` exists.
     /// - `Fail`: Fails safely if `target_path` already exists.
     pub fn publish_atomic(&self, collision_policy: CollisionPolicy) -> Result<PathBuf, V2Error> {
         // Ensure data is synced before rename
         self.sync()?;
 
-        let resolved_dest = match collision_policy {
-            CollisionPolicy::Overwrite => self.target_path.clone(),
-            CollisionPolicy::Fail => {
-                if self.target_path.exists() {
-                    return Err(V2Error::InvalidDestinationPath(format!(
-                        "Destination file already exists and collision policy is Fail: {}",
-                        self.target_path.display()
-                    )));
-                }
-                self.target_path.clone()
-            }
-            CollisionPolicy::AutoRename => Self::resolve_collision_rename(&self.target_path)?,
-        };
-
-        // Defend against reparse-point destination
-        if is_reparse_point_or_symlink(&resolved_dest) {
-            return Err(V2Error::SecurityPolicyRejected(format!(
-                "Target publication path is a symlink or reparse point: {}",
-                resolved_dest.display()
-            )));
-        }
-
-        #[cfg(windows)]
-        {
-            win_atomic::atomic_move_replace(&self.part_path, &resolved_dest).map_err(|e| {
-                V2Error::TransferError(format!(
-                    "Atomic MoveFileExW publication failed from {} to {}: {}",
-                    self.part_path.display(),
-                    resolved_dest.display(),
-                    e
-                ))
-            })?;
-        }
-
-        #[cfg(not(windows))]
-        {
-            fs::rename(&self.part_path, &resolved_dest).map_err(|e| {
-                V2Error::TransferError(format!(
-                    "Atomic rename publication failed from {} to {}: {}",
-                    self.part_path.display(),
-                    resolved_dest.display(),
-                    e
-                ))
-            })?;
-        }
-
-        Ok(resolved_dest)
+        crate::v2::processing::SafeFinalizer::publish(
+            &self.part_path,
+            &self.target_path,
+            collision_policy,
+        )
     }
 
     /// Generates a collision-safe unique filename, e.g. `filename (1).ext`.
     pub fn resolve_collision_rename(target: &Path) -> Result<PathBuf, V2Error> {
-        if !target.exists() {
-            return Ok(target.to_path_buf());
-        }
-
-        let parent = target.parent().unwrap_or_else(|| Path::new("."));
-        let stem = target
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("download");
-        let ext = target
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{}", e))
-            .unwrap_or_default();
-
-        for i in 1..=9999 {
-            let candidate_name = format!("{} ({}){}", stem, i, ext);
-            let candidate = parent.join(candidate_name);
-            if !candidate.exists() {
-                return Ok(candidate);
-            }
-        }
-
-        Err(V2Error::InvalidDestinationPath(format!(
-            "Exceeded collision rename iteration limit for {}",
-            target.display()
-        )))
+        crate::v2::processing::SafeFinalizer::resolve_collision_rename(target)
     }
 }

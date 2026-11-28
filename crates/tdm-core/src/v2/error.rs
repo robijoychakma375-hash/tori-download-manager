@@ -177,6 +177,15 @@ pub enum V2Error {
 
     #[error("Transfer execution failure: {0}")]
     TransferError(String),
+
+    #[error("Processing failure: {0}")]
+    ProcessingError(String),
+
+    #[error("Processing was cancelled")]
+    ProcessingCancelled,
+
+    #[error("Verification failure: {0}")]
+    VerificationError(String),
 }
 
 impl V2Error {
@@ -218,12 +227,19 @@ impl V2Error {
                 )
                 .with_retryable(false)
             }
-            Self::TransferCancelled => {
-                FailureInfo::new(FailureCategory::Cancellation, "Transfer was cancelled", stage)
+            Self::TransferCancelled | Self::ProcessingCancelled => {
+                FailureInfo::new(FailureCategory::Cancellation, self.to_string(), stage)
                     .with_retryable(false)
             }
             Self::TransferError(msg) => {
                 FailureInfo::new(FailureCategory::HttpResponseFailure, msg, stage)
+            }
+            Self::ProcessingError(msg) => {
+                FailureInfo::new(FailureCategory::ProcessingFailure, msg, stage)
+            }
+            Self::VerificationError(msg) => {
+                FailureInfo::new(FailureCategory::IntegrityMismatch, msg, stage)
+                    .with_retryable(false)
             }
         }
     }

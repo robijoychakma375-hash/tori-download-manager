@@ -47,16 +47,17 @@ impl TransferCoordinator {
         }
     }
 
-    /// Evaluates whether a `TaskPlan` can be executed by the Gate 38.5 Transfer Engine.
-    /// Direct HTTP downloads are fully executable.
-    /// Complex media plans requiring FFmpeg stream combination/muxing remain gated until Gate 38.6.
+    /// Evaluates whether a `TaskPlan` can be executed by the V2 Transfer & Processing Engine.
+    /// Direct HTTP, HLS/DASH segmented, and FFmpeg media processing plans are fully executable.
     pub fn can_execute_plan(&self, plan: &TaskPlan) -> Result<(), V2Error> {
         match plan.transfer_strategy() {
-            TransferStrategy::HttpMultiChunk | TransferStrategy::HttpSingleStream => Ok(()),
-            TransferStrategy::HlsSegmented => Ok(()),
-            TransferStrategy::DashSegmented => Ok(()),
+            TransferStrategy::HttpMultiChunk
+            | TransferStrategy::HttpSingleStream
+            | TransferStrategy::HlsSegmented
+            | TransferStrategy::DashSegmented
+            | TransferStrategy::YtDlpManaged => Ok(()),
             other => Err(V2Error::UnsupportedResource(format!(
-                "Transfer strategy {:?} requires future engine processing (Gate 38.6)",
+                "Transfer strategy {:?} requires future engine processing (Gate 38.7)",
                 other
             ))),
         }

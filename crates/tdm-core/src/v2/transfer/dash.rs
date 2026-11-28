@@ -92,13 +92,11 @@ impl DashTransferCoordinator {
         // Check for DRM content protection
         for period in &manifest.periods {
             for set in &period.adaptation_sets {
-                if !set.content_protection.is_empty() {
-                    for cp in &set.content_protection {
-                        return Err(V2Error::UnsupportedResource(format!(
-                            "Unsupported DRM ContentProtection scheme in DASH: {}",
-                            cp.scheme_id_uri
-                        )));
-                    }
+                if let Some(cp) = set.content_protection.first() {
+                    return Err(V2Error::UnsupportedResource(format!(
+                        "Unsupported DRM ContentProtection scheme in DASH: {}",
+                        cp.scheme_id_uri
+                    )));
                 }
             }
         }

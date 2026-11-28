@@ -454,6 +454,17 @@ impl AudioExtractionProfile {
         }
         Ok(())
     }
+
+    /// Returns the target container for this audio extraction profile.
+    pub fn target_container(&self) -> OutputContainer {
+        match self {
+            Self::OriginalAudio => OutputContainer::M4a,
+            Self::M4a { .. } => OutputContainer::M4a,
+            Self::Mp3 { .. } => OutputContainer::Mp3,
+            Self::Opus { .. } => OutputContainer::Opus,
+            Self::Flac => OutputContainer::Flac,
+        }
+    }
 }
 
 /// Typed, shell-free processing plan prepared by Gate 38.3 for future Gate 38.6 execution (Phase 8).

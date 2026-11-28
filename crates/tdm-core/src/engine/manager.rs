@@ -2119,23 +2119,56 @@ impl DownloadManager {
         let download_id = id.to_string();
 
         tokio::spawn(async move {
-            let res = Self::run_download_task(
-                client_c.clone(),
-                db_c.clone(),
-                event_bus_c.clone(),
-                governor_c.clone(),
-                scheduler_c.clone(),
-                torrent_manager_c.clone(),
-                download_id.clone(),
-                cancel_token,
-                stop_token,
-                limiter_c,
-                job_limiter_c,
-                telemetry_c.clone(),
-                max_retries_c,
-                dynamic_seg_c,
-            )
-            .await;
+            let v2_task_opt = db_c.get_task_v2(&download_id).ok().flatten();
+            let res = if let Some(ref task_v2) = v2_task_opt {
+                if let Some(ref plan) = task_v2.plan {
+                    Self::run_v2_task(
+                        client_c.clone(),
+                        db_c.clone(),
+                        event_bus_c.clone(),
+                        download_id.clone(),
+                        plan.clone(),
+                        cancel_token.clone(),
+                    )
+                    .await
+                } else {
+                    Self::run_download_task(
+                        client_c.clone(),
+                        db_c.clone(),
+                        event_bus_c.clone(),
+                        governor_c.clone(),
+                        scheduler_c.clone(),
+                        torrent_manager_c.clone(),
+                        download_id.clone(),
+                        cancel_token,
+                        stop_token,
+                        limiter_c,
+                        job_limiter_c,
+                        telemetry_c.clone(),
+                        max_retries_c,
+                        dynamic_seg_c,
+                    )
+                    .await
+                }
+            } else {
+                Self::run_download_task(
+                    client_c.clone(),
+                    db_c.clone(),
+                    event_bus_c.clone(),
+                    governor_c.clone(),
+                    scheduler_c.clone(),
+                    torrent_manager_c.clone(),
+                    download_id.clone(),
+                    cancel_token,
+                    stop_token,
+                    limiter_c,
+                    job_limiter_c,
+                    telemetry_c.clone(),
+                    max_retries_c,
+                    dynamic_seg_c,
+                )
+                .await
+            };
 
             telemetry_c.lock().unwrap().remove(&download_id);
 
@@ -2343,6 +2376,173 @@ impl DownloadManager {
             .emit(DownloadEvent::Deleted { id: id.to_string() });
         let _ = self.process_queue();
         Ok(())
+    }
+
+    async fn run_v2_task(
+        client: Client,
+        db: Database,
+        event_bus: EventBus,
+        download_id: String,
+        plan: crate::v2::TaskPlan,
+        cancel_token: CancellationToken,
+    ) -> Result<()> {
+        let current_run = crate::v2::state::RunId::new(1).unwrap();
+        let session = std::sync::Arc::new(crate::v2::transfer::session::TransferSession::new(
+            download_id.clone(),
+            current_run,
+        ));
+
+        let limiter = crate::v2::transfer::limiter::CompositeBandwidthLimiter::new(None, None);
+        let security_policy = crate::v2::security::UrlSecurityPolicy::from_env();
+        let coordinator = crate::v2::transfer::coordinator::TransferCoordinator::new(
+            client.clone(),
+            std::sync::Arc::new(db.clone()),
+            security_policy,
+            limiter,
+        );
+
+        match plan.output_profile() {
+            crate::v2::OutputProfile::DirectFile => {
+                let part_path = plan.output_plan().temp_path.clone();
+                let target_path = plan.output_plan().final_path().clone();
+                let collision_policy = plan.output_plan().collision_policy;
+                let max_connections = plan.max_connections() as usize;
+                let url = plan.source().canonical_url.clone();
+
+                let id_for_prog = download_id.clone();
+                let event_bus_prog = event_bus.clone();
+
+                let _ = coordinator
+                    .execute_direct_transfer(
+                        &session,
+                        &url,
+                        part_path,
+                        target_path,
+                        None,
+                        max_connections,
+                        collision_policy,
+                        move |downloaded, total| {
+                            event_bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
+                                crate::types::DownloadProgress {
+                                    id: id_for_prog.clone(),
+                                    downloaded_bytes: downloaded,
+                                    total_bytes: total,
+                                    speed_bps: 0,
+                                    eta_seconds: None,
+                                    state: JobState::Downloading,
+                                    error_message: None,
+                                },
+                            ));
+                        },
+                    )
+                    .await
+                    .map_err(|e| EngineError::Other(e.to_string()))?;
+
+                let _ = db.update_job_state(&download_id, JobState::Completed, None);
+                event_bus.emit(crate::engine::events::DownloadEvent::StateChanged {
+                    id: download_id,
+                    state: JobState::Completed,
+                    error: None,
+                });
+                Ok(())
+            }
+            crate::v2::OutputProfile::AudioExtract | crate::v2::OutputProfile::Video => {
+                let ffmpeg_bin = crate::tools::activation::resolve_global_tool_path(crate::tools::ToolId::Ffmpeg)
+                    .unwrap_or_else(|| std::path::PathBuf::from("resources/bin/ffmpeg.exe"));
+                let ffprobe_bin = crate::tools::activation::resolve_global_tool_path(crate::tools::ToolId::Ffprobe)
+                    .unwrap_or_else(|| std::path::PathBuf::from("resources/bin/ffprobe.exe"));
+
+                let staging_dir = plan.output_plan().temp_path.clone();
+                let dest_target = plan.output_plan().final_path().clone();
+                let collision_policy = plan.output_plan().collision_policy;
+
+                let pipeline = crate::v2::processing::MediaProcessingPipeline::new(
+                    ffmpeg_bin,
+                    ffprobe_bin,
+                    std::sync::Arc::new(db.clone()),
+                );
+
+                // Fetch stream to staging file
+                let raw_part = staging_dir.join(format!("{}.raw.part", download_id));
+                let max_conns = plan.max_connections() as usize;
+                let url = plan.source().canonical_url.clone();
+
+                let id_for_prog = download_id.clone();
+                let event_bus_prog = event_bus.clone();
+
+                let downloaded_src = coordinator
+                    .execute_direct_transfer(
+                        &session,
+                        &url,
+                        raw_part.clone(),
+                        raw_part.clone(),
+                        None,
+                        max_conns,
+                        crate::v2::capabilities::CollisionPolicy::Overwrite,
+                        move |downloaded, total| {
+                            event_bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
+                                crate::types::DownloadProgress {
+                                    id: id_for_prog.clone(),
+                                    downloaded_bytes: downloaded,
+                                    total_bytes: total,
+                                    speed_bps: 0,
+                                    eta_seconds: None,
+                                    state: JobState::Downloading,
+                                    error_message: None,
+                                },
+                            ));
+                        },
+                    )
+                    .await
+                    .map_err(|e| EngineError::Other(e.to_string()))?;
+
+                let spec = if plan.output_profile() == crate::v2::OutputProfile::AudioExtract {
+                    crate::v2::processing::ProcessingJobSpec::AudioExtract {
+                        input: downloaded_src,
+                        profile: crate::v2::output::AudioExtractionProfile::OriginalAudio,
+                        source_codec: None,
+                        allow_transcode: true,
+                        custom_bitrate_kbps: None,
+                        expected_duration_secs: None,
+                    }
+                } else {
+                    crate::v2::processing::ProcessingJobSpec::Remux {
+                        video_input: downloaded_src,
+                        audio_input: None,
+                        container: plan.output_plan().container.clone(),
+                        video_only: false,
+                        expected_vcodec: None,
+                        expected_acodec: None,
+                        expected_duration_secs: None,
+                    }
+                };
+
+                let _ = pipeline
+                    .execute(
+                        &download_id,
+                        spec,
+                        &staging_dir,
+                        &dest_target,
+                        collision_policy,
+                        &cancel_token,
+                        None,
+                        |_| {},
+                    )
+                    .await
+                    .map_err(|e| EngineError::Other(e.to_string()))?;
+
+                let _ = db.update_job_state(&download_id, JobState::Completed, None);
+                event_bus.emit(crate::engine::events::DownloadEvent::StateChanged {
+                    id: download_id,
+                    state: JobState::Completed,
+                    error: None,
+                });
+                Ok(())
+            }
+            _ => {
+                Err(EngineError::Other("V2 plan profile not yet executable".to_string()))
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

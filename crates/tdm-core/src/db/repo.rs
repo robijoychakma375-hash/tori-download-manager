@@ -119,7 +119,7 @@ impl Database {
             .map_err(|_| EngineError::Other("SQLite connection mutex poisoned".to_string()))
     }
 
-    pub(crate) fn with_conn<F, R>(&self, f: F) -> Result<R>
+    pub fn with_conn<F, R>(&self, f: F) -> Result<R>
     where
         F: FnOnce(&Connection) -> rusqlite::Result<R>,
     {

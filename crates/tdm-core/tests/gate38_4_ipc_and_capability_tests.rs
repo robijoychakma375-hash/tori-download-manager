@@ -130,6 +130,66 @@ async fn spawn_local_http_fixture_server() -> (String, tokio::task::JoinHandle<(
     (format!("http://127.0.0.1:{}", addr.port()), handle)
 }
 
+fn build_live_catalog() -> NormalizedFormatCatalog {
+    let tools = ToolCapabilitiesSnapshot::verified_bundled_defaults();
+    let source = SourceIdentity {
+        source_url: "https://www.youtube.com/watch?v=live12345".to_string(),
+        canonical_url: "https://www.youtube.com/watch?v=live12345".to_string(),
+        platform: Some("youtube".to_string()),
+        external_id: Some("live12345".to_string()),
+    };
+    let raw = vec![RawFormatInput {
+        format_id: "live-720".to_string(),
+        source_kind: FormatSourceKind::LiveStream,
+        extractor: "youtube".to_string(),
+        has_video: true,
+        has_audio: true,
+        width: Some(1280),
+        height: Some(720),
+        fps: Some(30.0),
+        vcodec: Some("avc1.4d401f".to_string()),
+        acodec: Some("mp4a.40.2".to_string()),
+        pixel_format: Some("yuv420p".to_string()),
+        dynamic_range: Some("SDR".to_string()),
+        video_bitrate_kbps: Some(2500.0),
+        audio_bitrate_kbps: Some(128.0),
+        total_bitrate_kbps: Some(2628.0),
+        sample_rate_hz: Some(44100),
+        channels: Some(2),
+        channel_layout: Some("stereo".to_string()),
+        language: Some("en".to_string()),
+        is_descriptive_commentary: false,
+        is_default_audio: true,
+        container: "ts".to_string(),
+        protocol: "https".to_string(),
+        size: ResourceSize::Unknown,
+        audio_group_id: None,
+        available: true,
+        unavailable_reason: None,
+        drm_protected: false,
+        auth_required: false,
+        expired: false,
+        resume_capability: Some(ResumeCapability::RestartOnly),
+        tool_dependencies: vec![ExternalToolRequirement::YtDlp],
+        format_note: Some("720p".to_string()),
+    }];
+    NormalizedFormatCatalog::build(
+        "yt:live12345".to_string(),
+        source,
+        MediaResourceKind::LiveStream,
+        LiveStatus::LiveNow,
+        Some("Synthetic Live Stream".to_string()),
+        None,
+        Utc::now(),
+        Some("2026.08.31".to_string()),
+        false,
+        Vec::new(),
+        &raw,
+        &tools,
+    )
+    .expect("build live catalog")
+}
+
 fn build_mixed_av_catalog(
     resource_kind: MediaResourceKind,
     source_kind: FormatSourceKind,
@@ -666,14 +726,18 @@ fn test_p22_04_authoritative_runtime_execution_capability_all_five_states() {
         allow_current_video_for_mix: false,
     };
     let r3 = DownloadTaskPlanner::plan_with_capability(&media_cat, &video_req, &tools_ok).unwrap();
+    // In Gate 38.6, Mixed A/V Video mux & MP3 AudioExtract are EXECUTABLE_NOW on v2_media_processing_engine!
     assert_eq!(
         r3.execution.capability,
-        RuntimeExecutionCapability::RequiresFutureEngine
+        RuntimeExecutionCapability::ExecutableNow
     );
-    assert!(!r3.execution.can_start_now);
-    assert!(!r3.execution.can_queue);
-    assert!(!r3.execution.can_schedule);
-    assert_eq!(r3.execution.target_gate.as_deref(), Some("Gate 38.6"));
+    assert!(r3.execution.can_start_now);
+    assert!(r3.execution.can_queue);
+    assert!(r3.execution.can_schedule);
+    assert_eq!(
+        r3.execution.runtime_adapter.as_deref(),
+        Some("v2_media_processing_engine")
+    );
 
     let mp3_req = FormatSelectionRequest {
         task_id: "cap-audio-mp3".to_string(),
@@ -699,9 +763,46 @@ fn test_p22_04_authoritative_runtime_execution_capability_all_five_states() {
         DownloadTaskPlanner::plan_with_capability(&media_cat, &mp3_req, &tools_ok).unwrap();
     assert_eq!(
         r3_mp3.execution.capability,
+        RuntimeExecutionCapability::ExecutableNow
+    );
+    assert!(r3_mp3.execution.can_start_now);
+    assert_eq!(
+        r3_mp3.execution.runtime_adapter.as_deref(),
+        Some("v2_media_processing_engine")
+    );
+
+    // State 3: REQUIRES_FUTURE_ENGINE (tested via LiveCapture, target gate Gate 38.7)
+    let live_cat = build_live_catalog();
+    let live_req = FormatSelectionRequest {
+        task_id: "cap-live".to_string(),
+        mode: FormatSelectionMode::Video {
+            video_intent: VideoSelectionIntent::BestQuality,
+            explicit_audio_format_id: None,
+            requested_container: None,
+            video_only: false,
+            allow_transcode: false,
+        },
+        policy: FormatSelectionPolicy::default(),
+        destination_root: dir.path.clone(),
+        staging_root: staging.clone(),
+        preferred_filename: None,
+        collision_policy: CollisionPolicy::AutoRename,
+        existing_destination_filenames: Vec::new(),
+        max_connections: None,
+        retry_policy: RetryPolicy::default(),
+        scheduled_at: None,
+        allow_current_video_for_mix: false,
+    };
+    let r_future =
+        DownloadTaskPlanner::plan_with_capability(&live_cat, &live_req, &tools_ok).unwrap();
+    assert_eq!(
+        r_future.execution.capability,
         RuntimeExecutionCapability::RequiresFutureEngine
     );
-    assert!(!r3_mp3.execution.can_start_now);
+    assert!(!r_future.execution.can_start_now);
+    assert!(!r_future.execution.can_queue);
+    assert!(!r_future.execution.can_schedule);
+    assert_eq!(r_future.execution.target_gate.as_deref(), Some("Gate 38.7"));
 
     // State 4: REQUIRES_TOOL (evaluate already-planned mux plan when FFmpeg later goes missing)
     if let FormatSelectionResult::Selected(ref plan) = r3.result {
@@ -732,7 +833,7 @@ fn test_p22_04_authoritative_runtime_execution_capability_all_five_states() {
         serde_json::from_str(&json).expect("deserialize FormatPlanWithCapability");
     assert_eq!(
         decoded.execution.capability,
-        RuntimeExecutionCapability::RequiresFutureEngine
+        RuntimeExecutionCapability::ExecutableNow
     );
 }
 

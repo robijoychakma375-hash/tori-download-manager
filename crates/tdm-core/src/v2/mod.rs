@@ -15,6 +15,7 @@ pub mod input;
 pub mod output;
 pub mod plan;
 pub mod planner;
+pub mod processing;
 pub mod progress;
 pub mod security;
 pub mod selection;
@@ -77,6 +78,13 @@ pub use planner::{
     PlaylistItemPlanOutcome, PlaylistSelectionPlan, RuntimeExecutionAssessment,
     RuntimeExecutionCapability, SelectionOrigin, StreamFingerprint, StreamSelectionFingerprint,
     ValidatedSelectionPlan,
+};
+pub use processing::{
+    win_finalize, AudioExtractSpec, AudioExtractor, DiagnosticBuffer, FFmpegExecutor,
+    FFprobeVerifier, MediaProcessingPipeline, ProcessSupervisor, ProcessingAuditRecorder,
+    ProcessingJobSpec, ProcessingProgress, ProcessingStepRecord, ProbeFormat, ProbeResult,
+    ProbeStream, RemuxSpec, SafeFinalizer, StreamMuxer, WinJobObject,
+    DEFAULT_PROCESSING_TIMEOUT, MAX_STDERR_DIAGNOSTIC_BYTES, MAX_STDERR_DIAGNOSTIC_LINES,
 };
 pub use progress::{
     ProgressStreamGuard, TaskProgressEventV2, MIN_ETA_THROUGHPUT_BPS, PROGRESS_EVENT_V2_VERSION,
