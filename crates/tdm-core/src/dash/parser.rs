@@ -393,7 +393,7 @@ pub fn parse_mpd_manifest(xml: &str, base_url: &str) -> Result<DashManifest> {
                             }
                         }
 
-                        current_adaptation_set = Some(DashAdaptationSet {
+                        let ad_set = DashAdaptationSet {
                             id: a_id,
                             content_type,
                             mime_type,
@@ -403,7 +403,15 @@ pub fn parse_mpd_manifest(xml: &str, base_url: &str) -> Result<DashManifest> {
                             segment_template: None,
                             content_protection: Vec::new(),
                             representations: Vec::new(),
-                        });
+                        };
+
+                        if is_empty {
+                            if let Some(ref mut p) = current_period {
+                                p.adaptation_sets.push(ad_set);
+                            }
+                        } else {
+                            current_adaptation_set = Some(ad_set);
+                        }
                     }
 
                     "ContentProtection" => {
@@ -460,7 +468,7 @@ pub fn parse_mpd_manifest(xml: &str, base_url: &str) -> Result<DashManifest> {
                             }
                         }
 
-                        current_representation = Some(DashRepresentation {
+                        let mut rep = DashRepresentation {
                             id: r_id,
                             bandwidth,
                             width,
@@ -471,7 +479,18 @@ pub fn parse_mpd_manifest(xml: &str, base_url: &str) -> Result<DashManifest> {
                             segment_template: None,
                             segment_list: None,
                             segment_base: None,
-                        });
+                        };
+
+                        if is_empty {
+                            if let Some(ref mut ad) = current_adaptation_set {
+                                if rep.segment_template.is_none() {
+                                    rep.segment_template = ad.segment_template.clone();
+                                }
+                                ad.representations.push(rep);
+                            }
+                        } else {
+                            current_representation = Some(rep);
+                        }
                     }
 
                     "SegmentTemplate" => {

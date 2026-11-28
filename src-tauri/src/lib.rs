@@ -99,6 +99,9 @@ pub fn run() {
         DownloadManager::new(db.clone(), event_bus.clone())
             .expect("Failed to initialize TDM Download Manager"),
     );
+    let discovery = Arc::new(tdm_core::v2::MediaDiscoveryCoordinator::new(Some(
+        tdm_core::db::AsyncDatabase::new(db.clone()),
+    )));
 
     // Initialize Independent External Tools Auto-Update Manager (yt-dlp, FFmpeg, FFprobe)
     let mut tools_cfg = tdm_core::tools::ToolsManagerConfig::default();
@@ -222,6 +225,7 @@ pub fn run() {
         .manage(AppState {
             manager: manager.clone(),
             tools_manager: tools_manager.clone(),
+            discovery: discovery.clone(),
             is_minimized_launch: is_minimized_launch.clone(),
             server_token_handle: server_token_handle.clone(),
         })
@@ -513,6 +517,9 @@ pub fn run() {
             open_external_tool_location,
             get_external_tool_update_settings,
             save_external_tool_update_settings,
+            classify_download_input_v2,
+            start_discovery_v2,
+            cancel_discovery_v2,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building TORI Download Manager desktop application");

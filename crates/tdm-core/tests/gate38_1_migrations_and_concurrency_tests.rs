@@ -268,13 +268,13 @@ fn db_01_fresh_schema_initialization() {
 
     assert_eq!(report.previous_version, 0);
     assert_eq!(report.current_version, LATEST_SCHEMA_VERSION);
-    assert_eq!(report.applied_versions, vec![1, 2]);
+    assert_eq!(report.applied_versions, vec![1, 2, 3]);
     assert!(
         report.snapshot_path.is_none(),
         "Fresh empty DB needs no pre-migration snapshot"
     );
-    assert_eq!(db.schema_version().unwrap(), 2);
-    assert_eq!(db.recorded_migrations().unwrap(), vec![1, 2]);
+    assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
+    assert_eq!(db.recorded_migrations().unwrap(), vec![1, 2, 3]);
     assert!(report
         .post_fingerprint
         .tables
@@ -290,13 +290,13 @@ fn db_02_legacy_v109_schema_recognition() {
 
     let (db, report) = Database::open_with_options(&db_path, &MigrationOptions::default()).unwrap();
     assert_eq!(report.previous_version, 0);
-    assert_eq!(report.current_version, 2);
-    assert_eq!(report.applied_versions, vec![1, 2]);
+    assert_eq!(report.current_version, LATEST_SCHEMA_VERSION);
+    assert_eq!(report.applied_versions, vec![1, 2, 3]);
     assert_eq!(
         report.pre_fingerprint.recorded_migrations,
         Vec::<i32>::new()
     );
-    assert_eq!(db.recorded_migrations().unwrap(), vec![1, 2]);
+    assert_eq!(db.recorded_migrations().unwrap(), vec![1, 2, 3]);
     assert_eq!(db.list_jobs().unwrap().len(), 56);
 }
 
@@ -428,13 +428,13 @@ fn db_04_migration_idempotency() {
     let (_, r2) = Database::open_with_options(&db_path, &MigrationOptions::default()).unwrap();
     let (db3, r3) = Database::open_with_options(&db_path, &MigrationOptions::default()).unwrap();
 
-    assert_eq!(r1.applied_versions, vec![1, 2]);
+    assert_eq!(r1.applied_versions, vec![1, 2, 3]);
     assert!(r2.applied_versions.is_empty());
     assert!(r3.applied_versions.is_empty());
     assert!(r2.snapshot_path.is_none());
     assert_eq!(r1.post_fingerprint.sha256, r2.post_fingerprint.sha256);
     assert_eq!(r2.post_fingerprint.sha256, r3.post_fingerprint.sha256);
-    assert_eq!(db3.recorded_migrations().unwrap(), vec![1, 2]);
+    assert_eq!(db3.recorded_migrations().unwrap(), vec![1, 2, 3]);
 }
 
 #[test]
@@ -480,12 +480,12 @@ fn db_05_rollback_on_migration_failure() {
         assert_eq!(dl_count, 56);
     }
 
-    // Subsequent normal open recovers cleanly from v1 -> v2 (and creates a non-overwriting snapshot!)
+    // Subsequent normal open recovers cleanly from v1 -> v2 -> v3 (and creates a non-overwriting snapshot!)
     let (db, recovered) =
         Database::open_with_options(&db_path, &MigrationOptions::default()).unwrap();
     assert_eq!(recovered.previous_version, 1);
-    assert_eq!(recovered.current_version, 2);
-    assert_eq!(recovered.applied_versions, vec![2]);
+    assert_eq!(recovered.current_version, LATEST_SCHEMA_VERSION);
+    assert_eq!(recovered.applied_versions, vec![2, 3]);
     assert_eq!(db.list_jobs().unwrap().len(), 56);
 }
 
@@ -715,7 +715,7 @@ async fn db_09_concurrent_database_operations() {
         handles.push(tokio::spawn(async move {
             let task = adb.get_task_v2(format!("dl-{:03}", i % 56)).await.unwrap();
             assert!(task.is_some());
-            assert_eq!(adb.schema_version().await.unwrap(), 2);
+            assert_eq!(adb.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
         }));
     }
 
@@ -801,7 +801,7 @@ fn db_external_clone_migration_verification() {
     assert!(r2.applied_versions.is_empty());
     assert!(r3.applied_versions.is_empty());
 
-    assert_eq!(report.current_version, 2);
+    assert_eq!(report.current_version, LATEST_SCHEMA_VERSION);
     assert_eq!(
         pre, post,
         "Orphan parity must remain 100% byte-identical across migration"

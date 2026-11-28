@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use tokio::sync::Semaphore;
 
-use crate::db::repo::{Database, ProcessingStepRecord, TaskV2PersistencePatch};
+use crate::db::repo::{
+    CacheV3LookupRequest, CacheV3LookupResult, CacheV3Record, Database, ProcessingStepRecord,
+    TaskV2PersistencePatch,
+};
 use crate::error::{EngineError, Result};
 use crate::types::{DownloadJob, JobState};
 use crate::v2::task::DownloadTaskV2;
@@ -153,5 +156,22 @@ impl AsyncDatabase {
 
     pub async fn schema_version(&self) -> Result<i32> {
         self.read(|db| db.schema_version()).await
+    }
+
+    pub async fn get_format_cache_v3(
+        &self,
+        req: CacheV3LookupRequest,
+    ) -> Result<CacheV3LookupResult> {
+        self.read(move |db| db.get_format_cache_v3(&req)).await
+    }
+
+    pub async fn set_format_cache_v3(&self, record: CacheV3Record, ttl_secs: u64) -> Result<bool> {
+        self.write(move |db| db.set_format_cache_v3(&record, ttl_secs))
+            .await
+    }
+
+    pub async fn invalidate_format_cache(&self, cache_key: String) -> Result<()> {
+        self.write(move |db| db.invalidate_format_cache(&cache_key))
+            .await
     }
 }

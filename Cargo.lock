@@ -5573,6 +5573,7 @@ dependencies = [
  "base64 0.22.1",
  "cbc",
  "chrono",
+ "flate2",
  "futures-util",
  "hex",
  "librqbit",

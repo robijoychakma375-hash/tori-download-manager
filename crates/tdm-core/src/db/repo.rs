@@ -41,6 +41,43 @@ pub struct ProcessingStepRecord {
     pub error_message: Option<String>,
 }
 
+/// Metadata Cache v3 row persisted in `format_metadata_cache` (Gate 38.2 Phase 10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheV3Record {
+    pub cache_key: String,
+    pub platform: String,
+    pub video_id: String,
+    pub canonical_url: String,
+    pub metadata_json: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub last_accessed_at: i64,
+    pub extractor_version: Option<String>,
+    pub resource_kind: Option<String>,
+    pub auth_scope: String,
+    pub discovery_options_hash: Option<String>,
+}
+
+/// Parameterized lookup filter for Metadata Cache v3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheV3LookupRequest {
+    pub cache_key: String,
+    pub expected_resource_kind: Option<String>,
+    pub expected_extractor_version: Option<String>,
+    pub expected_options_hash: Option<String>,
+    pub auth_scope: String,
+}
+
+/// Structured outcome of a Metadata Cache v3 lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheV3LookupResult {
+    Hit(Box<CacheV3Record>),
+    Miss,
+    ExpiredEvicted,
+    VersionInvalidated,
+    CorruptEvicted,
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -911,6 +948,233 @@ impl Database {
                 r.get(0)
             })?;
         Ok(count)
+    }
+
+    // ---------------------------------------------------------------------------
+    // Format Metadata Cache v3 (Gate 38.2 Phase 10)
+    // ---------------------------------------------------------------------------
+
+    /// Looks up a Metadata Cache v3 entry with strict TTL, auth-scope, resource-kind,
+    /// extractor-version, discovery-options, and JSON integrity enforcement.
+    pub fn get_format_cache_v3(&self, req: &CacheV3LookupRequest) -> Result<CacheV3LookupResult> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().timestamp();
+
+        type CacheV3Row = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<String>,
+        );
+
+        let row_opt: Option<CacheV3Row> = conn
+            .query_row(
+                "SELECT
+                    cache_key, platform, video_id, canonical_url, metadata_json,
+                    created_at, expires_at, last_accessed_at,
+                    extractor_version, resource_kind, auth_scope, discovery_options_hash
+                 FROM format_metadata_cache
+                 WHERE cache_key = ?1",
+                params![req.cache_key],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get::<_, Option<String>>(10)?
+                            .unwrap_or_else(|| "public".to_string()),
+                        r.get(11)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((
+            cache_key,
+            platform,
+            video_id,
+            canonical_url,
+            metadata_json,
+            created_at,
+            expires_at,
+            last_accessed_at,
+            extractor_version,
+            resource_kind,
+            auth_scope,
+            discovery_options_hash,
+        )) = row_opt
+        else {
+            return Ok(CacheV3LookupResult::Miss);
+        };
+
+        // 1. Strict auth_scope isolation (never leak private scope across callers).
+        if auth_scope != req.auth_scope {
+            return Ok(CacheV3LookupResult::Miss);
+        }
+
+        // 2. Expiration enforcement (lazy eviction).
+        if now >= expires_at {
+            let _ = conn.execute(
+                "DELETE FROM format_metadata_cache WHERE cache_key = ?1",
+                params![&cache_key],
+            );
+            return Ok(CacheV3LookupResult::ExpiredEvicted);
+        }
+
+        // 3. Resource-kind mismatch guard (playlist must never masquerade as single video).
+        if let Some(ref expected_kind) = req.expected_resource_kind {
+            if resource_kind.as_deref() != Some(expected_kind.as_str()) {
+                return Ok(CacheV3LookupResult::Miss);
+            }
+        }
+
+        // 4. Discovery options hash guard.
+        if let Some(ref expected_opts) = req.expected_options_hash {
+            if discovery_options_hash.as_deref() != Some(expected_opts.as_str()) {
+                return Ok(CacheV3LookupResult::Miss);
+            }
+        }
+
+        // 5. Extractor-version invalidation (DB3-09).
+        if let Some(ref expected_ver) = req.expected_extractor_version {
+            if extractor_version.as_deref() != Some(expected_ver.as_str()) {
+                let _ = conn.execute(
+                    "DELETE FROM format_metadata_cache WHERE cache_key = ?1",
+                    params![&cache_key],
+                );
+                return Ok(CacheV3LookupResult::VersionInvalidated);
+            }
+        }
+
+        // 6. Corrupt JSON detection and eviction (DB3-11).
+        if serde_json::from_str::<serde_json::Value>(&metadata_json).is_err() {
+            let _ = conn.execute(
+                "DELETE FROM format_metadata_cache WHERE cache_key = ?1",
+                params![&cache_key],
+            );
+            return Ok(CacheV3LookupResult::CorruptEvicted);
+        }
+
+        let _ = conn.execute(
+            "UPDATE format_metadata_cache SET last_accessed_at = ?1 WHERE cache_key = ?2",
+            params![now, &cache_key],
+        );
+
+        Ok(CacheV3LookupResult::Hit(Box::new(CacheV3Record {
+            cache_key,
+            platform,
+            video_id,
+            canonical_url,
+            metadata_json,
+            created_at,
+            expires_at,
+            last_accessed_at: now.max(last_accessed_at),
+            extractor_version,
+            resource_kind,
+            auth_scope,
+            discovery_options_hash,
+        })))
+    }
+
+    /// Inserts or updates a Metadata Cache v3 entry atomically with bounded LRU capacity.
+    /// Refuses to persist non-cacheable live/mix entries or zero-TTL entries.
+    pub fn set_format_cache_v3(&self, record: &CacheV3Record, ttl_secs: u64) -> Result<bool> {
+        if ttl_secs == 0 {
+            return Ok(false);
+        }
+        if matches!(
+            record.resource_kind.as_deref(),
+            Some("live_stream") | Some("dynamic_mix_radio")
+        ) {
+            return Ok(false);
+        }
+        if record.auth_scope != "public" {
+            // Never persist authenticated/private metadata globally into shared SQLite cache.
+            return Ok(false);
+        }
+        // Reject malformed JSON before persistence.
+        serde_json::from_str::<serde_json::Value>(&record.metadata_json).map_err(|e| {
+            EngineError::Other(format!("Refusing to persist corrupt cache v3 JSON: {}", e))
+        })?;
+
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = Utc::now().timestamp();
+        let expires_at = now.saturating_add(ttl_secs as i64);
+
+        tx.execute(
+            "INSERT INTO format_metadata_cache (
+                cache_key, platform, video_id, canonical_url, metadata_json,
+                created_at, expires_at, last_accessed_at,
+                extractor_version, resource_kind, auth_scope, discovery_options_hash
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(cache_key) DO UPDATE SET
+                platform = excluded.platform,
+                video_id = excluded.video_id,
+                canonical_url = excluded.canonical_url,
+                metadata_json = excluded.metadata_json,
+                expires_at = excluded.expires_at,
+                last_accessed_at = excluded.last_accessed_at,
+                extractor_version = excluded.extractor_version,
+                resource_kind = excluded.resource_kind,
+                auth_scope = excluded.auth_scope,
+                discovery_options_hash = excluded.discovery_options_hash",
+            params![
+                record.cache_key,
+                record.platform,
+                record.video_id,
+                record.canonical_url,
+                record.metadata_json,
+                now,
+                expires_at,
+                now,
+                record.extractor_version,
+                record.resource_kind,
+                record.auth_scope,
+                record.discovery_options_hash,
+            ],
+        )?;
+
+        let _ = tx.execute(
+            "DELETE FROM format_metadata_cache WHERE expires_at <= ?1",
+            params![now],
+        );
+
+        let count: i64 = tx
+            .query_row("SELECT count(*) FROM format_metadata_cache", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+
+        if count > crate::resolver::cache::MAX_CACHE_ENTRIES as i64 {
+            let excess = count - crate::resolver::cache::MAX_CACHE_ENTRIES as i64;
+            let _ = tx.execute(
+                "DELETE FROM format_metadata_cache WHERE cache_key IN (
+                    SELECT cache_key FROM format_metadata_cache
+                    ORDER BY last_accessed_at ASC
+                    LIMIT ?1
+                )",
+                params![excess],
+            );
+        }
+
+        tx.commit()?;
+        Ok(true)
     }
 
     // ---------------------------------------------------------------------------

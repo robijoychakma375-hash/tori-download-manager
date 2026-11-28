@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{EngineError, Result};
 
-/// Current additive Download System V2 foundation schema version (Gate 38.1).
-pub const LATEST_SCHEMA_VERSION: i32 = 2;
+/// Current additive Download System V2 schema version (Gate 38.2: Metadata Cache v3).
+pub const LATEST_SCHEMA_VERSION: i32 = 3;
 
 /// Minimum safety reserve (16 MiB) required on disk before creating a pre-migration snapshot.
 const SNAPSHOT_MIN_DISK_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
@@ -414,6 +414,7 @@ pub fn migrate_database(
 
     let pre_fingerprint = compute_schema_fingerprint(conn)?;
     validate_compatibility_before_migration(&pre_fingerprint)?;
+    validate_v3_cache_compatibility(conn, &pre_fingerprint)?;
 
     let previous_version = pre_fingerprint.user_version;
     let is_existing_non_empty = !pre_fingerprint.tables.is_empty();
@@ -456,6 +457,15 @@ pub fn migrate_database(
         apply_migration_v2(conn, options.fail_after_version_ddl_for_test == Some(2))?;
         applied_versions.push(2);
         current_version = 2;
+    }
+
+    // -------------------------------------------------------------------------
+    // Migration v3: Strictly additive Metadata Cache v3 columns & index (Gate 38.2)
+    // -------------------------------------------------------------------------
+    if current_version < 3 {
+        apply_migration_v3(conn, options.fail_after_version_ddl_for_test == Some(3))?;
+        applied_versions.push(3);
+        current_version = 3;
     }
 
     let post_fingerprint = compute_schema_fingerprint(conn)?;
@@ -669,6 +679,75 @@ fn apply_migration_v2(conn: &mut Connection, inject_failure: bool) -> Result<()>
         params![now],
     )?;
     tx.execute_batch("PRAGMA user_version = 2;")?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn validate_v3_cache_compatibility(conn: &Connection, fp: &SchemaFingerprint) -> Result<()> {
+    if fp.user_version >= 3 {
+        if !fp.tables.iter().any(|t| t == "format_metadata_cache") {
+            return Err(EngineError::Other(
+                "Inconsistent v3 schema: missing 'format_metadata_cache' table".to_string(),
+            ));
+        }
+        let cache_cols: BTreeSet<String> = list_table_columns(conn, "format_metadata_cache")?
+            .into_iter()
+            .collect();
+        for &col in &[
+            "extractor_version",
+            "resource_kind",
+            "auth_scope",
+            "discovery_options_hash",
+        ] {
+            if !cache_cols.contains(col) {
+                return Err(EngineError::Other(format!(
+                    "Inconsistent v3 schema: user_version={} but format_metadata_cache missing column '{}'",
+                    fp.user_version, col
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_migration_v3(conn: &mut Connection, inject_failure: bool) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    // Strictly additive nullable/defaulted columns on `format_metadata_cache` (Gate 38.2 Phase 10).
+    // Preserves ALL existing historical cache rows, ALL downloads, ALL download_chunks,
+    // and ALL 13 pre-existing historical orphaned chunk rows untouched.
+    add_column_if_missing(&tx, "format_metadata_cache", "extractor_version", "TEXT")?;
+    add_column_if_missing(&tx, "format_metadata_cache", "resource_kind", "TEXT")?;
+    add_column_if_missing(
+        &tx,
+        "format_metadata_cache",
+        "auth_scope",
+        "TEXT NOT NULL DEFAULT 'public'",
+    )?;
+    add_column_if_missing(
+        &tx,
+        "format_metadata_cache",
+        "discovery_options_hash",
+        "TEXT",
+    )?;
+
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_format_cache_kind_ver
+            ON format_metadata_cache(resource_kind, extractor_version, auth_scope);",
+    )?;
+
+    if inject_failure {
+        return Err(EngineError::Other(
+            "Injected test failure during migration v3 (must roll back cleanly)".to_string(),
+        ));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+        params![now],
+    )?;
+    tx.execute_batch("PRAGMA user_version = 3;")?;
     tx.commit()?;
     Ok(())
 }

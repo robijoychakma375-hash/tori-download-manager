@@ -27,6 +27,7 @@ librqbit = { workspace = true }
 minisign-verify = { workspace = true }
 base64 = { workspace = true }
 zip = { workspace = true }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 rsa = { workspace = true }
 sha1 = { workspace = true }
 

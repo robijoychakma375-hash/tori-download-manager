@@ -5,26 +5,51 @@
 //! Windows destination path validation, and SSRF / DNS-rebinding security foundations without
 //! replacing or breaking the functioning `v1.0.9` legacy engine.
 
+pub mod bounded_http;
 pub mod capabilities;
+pub mod discovery;
 pub mod error;
 pub mod format;
+pub mod input;
 pub mod plan;
 pub mod progress;
 pub mod security;
 pub mod source;
 pub mod state;
+pub mod streaming;
 pub mod task;
 pub mod transition;
 pub mod validation;
 
+pub use bounded_http::{
+    probe_direct_http_bounded, probe_direct_http_with_client, read_bounded_response,
+    read_bounded_response_text, BoundedHttpError, BoundedResponseBody, DirectProbeMetadata,
+    ResponseCategory, DEFAULT_BOUNDED_READ_TIMEOUT, DIRECT_PROBE_RANGE_BYTES,
+    MAX_DASH_MANIFEST_BYTES, MAX_DIRECT_PROBE_SNIFF_BYTES, MAX_HLS_MANIFEST_BYTES,
+    MAX_HTML_RESPONSE_BYTES, MAX_JSON_METADATA_BYTES,
+};
 pub use capabilities::{
     CollisionPolicy, ExternalToolRequirement, ProcessingStepKind, ResourceSize, ResumeCapability,
     SizeAccuracy, TransferStrategy, VerificationMethod,
+};
+pub use discovery::{
+    cache_ttl_secs, classify_extractor_engine_error, compute_cache_key_v3,
+    normalize_ytdlp_single_json, AuthScope, DiscoveryCacheStatus, DiscoveryCancellation,
+    DiscoveryCapabilities, DiscoveryError, DiscoveryErrorCode, DiscoveryHandle, DiscoveryMetadata,
+    DiscoveryOptions, DiscoveryRequest, DiscoveryResult, DiscoveryStage, DiscoveryStatus,
+    ExtractorBackend, MediaDiscoveryCoordinator, MediaResourceKind, PlaylistContextMetadata,
+    PlaylistPreviewItem, PlaylistSelectionMode, YtDlpExtractorBackend,
 };
 pub use error::{FailureCategory, FailureInfo, V2Error};
 pub use format::{
     validate_stable_format_id, FallbackPolicy, FormatSelection, OutputContainer, OutputPlan,
     OutputProfile,
+};
+pub use input::{
+    classify_youtube_list_id, is_valid_youtube_video_id, parse_youtube_timestamp_secs,
+    DownloadInputController, DuplicateCheckContext, DuplicateCheckResult, DuplicateMatchKind,
+    InputAmbiguity, InputValidationError, RecommendedInputAction, ValidatedDownloadInput,
+    YoutubeListKind, YoutubeUrlContext, REJECTED_INPUT_SCHEMES,
 };
 pub use plan::{PlanRevision, RetryPolicy, TaskPlan, TaskPlanDraft, CURRENT_TASK_PLAN_VERSION};
 pub use progress::{
@@ -39,6 +64,13 @@ pub use security::{
 };
 pub use source::{SourceIdentity, SourceKind, UserIntent};
 pub use state::{RunId, StageStatus, TaskStage};
+pub use streaming::{
+    classify_ytdlp_live_status, inspect_dash_manifest, inspect_hls_manifest, validate_manifest_uri,
+    DashManifestInspection, DashPresentationKind, DashSegmentationMode, HlsManifestInspection,
+    HlsPlaylistKind, LiveClassification, LiveStatus, ManifestInspectError, NormalizedMediaFormat,
+    SubtitleTrackInfo, MAX_DASH_REPRESENTATIONS, MAX_DASH_SEGMENTS_INSPECT, MAX_HLS_RENDITIONS,
+    MAX_HLS_SEGMENTS_INSPECT, MAX_HLS_VARIANTS, MAX_MANIFEST_NESTED_DEPTH,
+};
 pub use task::{DownloadTaskV2, TaskDestinationSummary, CURRENT_TASK_SCHEMA_VERSION};
 pub use transition::{
     is_edge_allowed, validate_transition, TransitionGuards, TransitionReceipt, TransitionRequest,

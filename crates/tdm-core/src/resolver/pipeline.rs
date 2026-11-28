@@ -405,7 +405,15 @@ impl MediaResolver {
                 resp.status()
             )));
         }
-        let body = resp.text().await.map_err(EngineError::Http)?;
+        let read_cancel = tokio_util::sync::CancellationToken::new();
+        let body = crate::v2::bounded_http::read_bounded_response_text(
+            resp,
+            crate::v2::bounded_http::ResponseCategory::HlsManifest,
+            &read_cancel,
+            crate::v2::bounded_http::DEFAULT_BOUNDED_READ_TIMEOUT,
+        )
+        .await
+        .map_err(|e| EngineError::InvalidUrl(format!("HLS manifest read rejected: {}", e)))?;
         if !body.contains("#EXTM3U") {
             return Err(EngineError::InvalidUrl(
                 "Not a valid HLS playlist".to_string(),
@@ -514,7 +522,15 @@ impl MediaResolver {
                 resp.status()
             )));
         }
-        let body = resp.text().await.map_err(EngineError::Http)?;
+        let read_cancel = tokio_util::sync::CancellationToken::new();
+        let body = crate::v2::bounded_http::read_bounded_response_text(
+            resp,
+            crate::v2::bounded_http::ResponseCategory::DashManifest,
+            &read_cancel,
+            crate::v2::bounded_http::DEFAULT_BOUNDED_READ_TIMEOUT,
+        )
+        .await
+        .map_err(|e| EngineError::InvalidUrl(format!("DASH manifest read rejected: {}", e)))?;
         let mpd = crate::dash::parser::parse_mpd_manifest(&body, url)?;
 
         let mut formats = Vec::new();

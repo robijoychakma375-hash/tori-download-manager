@@ -1712,3 +1712,67 @@ pub async fn save_external_tool_update_settings(
         .save_settings(&settings)
         .map_err(|e| e.to_string())
 }
+
+// ============================================================================
+// Download System V2 — Additive Media Discovery Commands (Gate 38.2)
+// ============================================================================
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct StartDiscoveryV2Request {
+    pub url: String,
+    #[serde(default)]
+    pub force_refresh: bool,
+    #[serde(default)]
+    pub session_key: Option<String>,
+    #[serde(default)]
+    pub playlist_mode: Option<tdm_core::v2::PlaylistSelectionMode>,
+    #[serde(default)]
+    pub max_playlist_items: Option<usize>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Pure local (<1 ms) URL validation and YouTube/media input classification (Gate 38.2 Phase 1).
+/// Preserves all legacy commands untouched.
+#[tauri::command]
+pub async fn classify_download_input_v2(
+    url: String,
+) -> Result<tdm_core::v2::ValidatedDownloadInput, String> {
+    let policy = tdm_core::v2::UrlSecurityPolicy::from_env();
+    tdm_core::v2::DownloadInputController::validate_and_classify(&url, policy)
+        .map_err(|e| e.to_string())
+}
+
+/// Bounded, cancellable, cache-v3-aware media discovery entrypoint (Gate 38.2 Phase 12).
+/// Never creates a persistent download task.
+#[tauri::command]
+pub async fn start_discovery_v2(
+    request: StartDiscoveryV2Request,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::DiscoveryResult, String> {
+    let mut opts = tdm_core::v2::DiscoveryOptions {
+        force_refresh: request.force_refresh,
+        session_key: request.session_key,
+        policy: tdm_core::v2::UrlSecurityPolicy::from_env(),
+        ..Default::default()
+    };
+    if let Some(mode) = request.playlist_mode {
+        opts.playlist_mode = mode;
+    }
+    if let Some(limit) = request.max_playlist_items {
+        opts.max_playlist_items = limit;
+    }
+    if let Some(ms) = request.timeout_ms {
+        opts.timeout = std::time::Duration::from_millis(ms.clamp(1_000, 120_000));
+    }
+    Ok(state.discovery.discover(&request.url, opts).await)
+}
+
+/// Cancels a single active V2 discovery request by ID without affecting active downloads.
+#[tauri::command]
+pub async fn cancel_discovery_v2(
+    request_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    Ok(state.discovery.cancel_request(&request_id))
+}

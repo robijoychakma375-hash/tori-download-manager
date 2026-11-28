@@ -1006,12 +1006,15 @@ impl DiscoveryOrchestrator {
                     .send();
 
                 if let Ok(Ok(resp)) = tokio::time::timeout(fetch_budget, fetch_fut).await {
-                    if let Ok(html) = tokio::time::timeout(
-                        remaining_budget().min(HTML_FETCH_TIMEOUT),
-                        resp.text(),
+                    let read_cancel = tokio_util::sync::CancellationToken::new();
+                    let read_budget = remaining_budget().min(HTML_FETCH_TIMEOUT);
+                    if let Ok(html) = crate::v2::bounded_http::read_bounded_response_text(
+                        resp,
+                        crate::v2::bounded_http::ResponseCategory::HtmlMetadata,
+                        &read_cancel,
+                        read_budget,
                     )
                     .await
-                    .unwrap_or(Ok(String::new()))
                     {
                         if !html.is_empty() {
                             let scraped = extract_html_media_candidates(&html, raw_url);

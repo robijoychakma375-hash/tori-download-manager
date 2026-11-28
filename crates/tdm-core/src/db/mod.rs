@@ -9,4 +9,7 @@ pub use migrations::{
     migrate_database, MigrationOptions, MigrationReport, OrphanParityReport, SchemaFingerprint,
     LATEST_SCHEMA_VERSION,
 };
-pub use repo::{Database, ProcessingStepRecord, TaskV2PersistencePatch};
+pub use repo::{
+    CacheV3LookupRequest, CacheV3LookupResult, CacheV3Record, Database, ProcessingStepRecord,
+    TaskV2PersistencePatch,
+};
