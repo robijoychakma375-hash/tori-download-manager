@@ -1776,3 +1776,61 @@ pub async fn cancel_discovery_v2(
 ) -> Result<bool, String> {
     Ok(state.discovery.cancel_request(&request_id))
 }
+
+// ============================================================================
+// Download System V2 — Additive Format & Output Decision Commands (Gate 38.3)
+// ============================================================================
+
+/// Probes verified FFmpeg/FFprobe/yt-dlp capabilities via the trusted `ExternalToolsManager`
+/// coordinator (never executes untrusted binaries, never auto-downloads tools).
+#[tauri::command]
+pub async fn probe_tool_capabilities_v2(
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::ToolCapabilitiesSnapshot, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    Ok(
+        tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+            &coordinator,
+            &cancel,
+        )
+        .await,
+    )
+}
+
+/// Builds a normalized, capability-aware `NormalizedFormatCatalog` from a V2 `DiscoveryResult`.
+#[tauri::command]
+pub async fn build_format_catalog_v2(
+    discovery: tdm_core::v2::DiscoveryResult,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::NormalizedFormatCatalog, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let tools =
+        tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+            &coordinator,
+            &cancel,
+        )
+        .await;
+    tdm_core::v2::NormalizedFormatCatalog::from_discovery_result(&discovery, &tools)
+        .map_err(|e| e.to_string())
+}
+
+/// Evaluates deterministic format selection, stream pairing, container compatibility, and
+/// immutable `TaskPlan` construction without mutating production state or starting transfers.
+#[tauri::command]
+pub async fn plan_format_selection_v2(
+    catalog: tdm_core::v2::NormalizedFormatCatalog,
+    request: tdm_core::v2::FormatSelectionRequest,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::FormatSelectionResult, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let tools =
+        tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+            &coordinator,
+            &cancel,
+        )
+        .await;
+    tdm_core::v2::DownloadTaskPlanner::plan(&catalog, &request, &tools).map_err(|e| e.to_string())
+}

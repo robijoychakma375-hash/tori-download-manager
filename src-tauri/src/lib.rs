@@ -520,6 +520,9 @@ pub fn run() {
             classify_download_input_v2,
             start_discovery_v2,
             cancel_discovery_v2,
+            probe_tool_capabilities_v2,
+            build_format_catalog_v2,
+            plan_format_selection_v2,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building TORI Download Manager desktop application");

@@ -7,13 +7,17 @@
 
 pub mod bounded_http;
 pub mod capabilities;
+pub mod catalog;
 pub mod discovery;
 pub mod error;
 pub mod format;
 pub mod input;
+pub mod output;
 pub mod plan;
+pub mod planner;
 pub mod progress;
 pub mod security;
+pub mod selection;
 pub mod source;
 pub mod state;
 pub mod streaming;
@@ -31,6 +35,15 @@ pub use bounded_http::{
 pub use capabilities::{
     CollisionPolicy, ExternalToolRequirement, ProcessingStepKind, ResourceSize, ResumeCapability,
     SizeAccuracy, TransferStrategy, VerificationMethod,
+};
+pub use catalog::{
+    build_format_composite_key, checked_combine_sizes, checked_estimate_bitrate_size,
+    compute_resource_identity, sanitize_metadata_text, sort_catalog_entries_deterministic,
+    validate_codec_token, validate_container_token, AudioCodecFamily, CatalogAudioMetadata,
+    CatalogFormatEntry, CatalogNormalizationStats, CatalogVideoMetadata, DynamicRange,
+    FormatAvailability, FormatMediaKind, FormatSourceKind, NormalizedFormatCatalog, RawFormatInput,
+    VideoCodecFamily, FORMAT_CATALOG_SCHEMA_VERSION, MAX_CATALOG_FORMATS, MAX_CODEC_TOKEN_LEN,
+    MAX_CONTAINER_TOKEN_LEN, MAX_TEXT_FIELD_LEN,
 };
 pub use discovery::{
     cache_ttl_secs, classify_extractor_engine_error, compute_cache_key_v3,
@@ -51,7 +64,18 @@ pub use input::{
     InputAmbiguity, InputValidationError, RecommendedInputAction, ValidatedDownloadInput,
     YoutubeListKind, YoutubeUrlContext, REJECTED_INPUT_SCHEMES,
 };
+pub use output::{
+    parse_ffmpeg_table_names, parse_output_container_strict, AudioExtractionPlan,
+    AudioExtractionProfile, MediaProcessingPlan, OutputContainerDecisionEngine, OutputDecision,
+    ProcessingDecisionKind, ToolCapabilitiesSnapshot, ToolTrustOrigin,
+};
 pub use plan::{PlanRevision, RetryPolicy, TaskPlan, TaskPlanDraft, CURRENT_TASK_PLAN_VERSION};
+pub use planner::{
+    DownloadTaskPlanner, FormatSelectionMode, FormatSelectionRequest, FormatSelectionResult,
+    MetadataStalenessReport, MetadataStalenessStatus, PlaylistItemPlanOutcome,
+    PlaylistSelectionPlan, SelectionOrigin, StreamFingerprint, StreamSelectionFingerprint,
+    ValidatedSelectionPlan,
+};
 pub use progress::{
     ProgressStreamGuard, TaskProgressEventV2, MIN_ETA_THROUGHPUT_BPS, PROGRESS_EVENT_V2_VERSION,
 };
@@ -61,6 +85,13 @@ pub use security::{
     ssrf_safe_redirect_policy_with, validate_http_url_strict, validate_redirect_target,
     validate_url_with_policy, CustomDnsLookupFn, PinnedSsrfDnsResolver, UrlSecurityPolicy,
     ValidatedUrlTarget, DEFAULT_DNS_TIMEOUT, DEFAULT_MAX_REDIRECT_HOPS,
+};
+pub use selection::{
+    language_match_tier, AlternativeOption, AudioQualitySelectionEngine, AudioSelectionIntent,
+    AudioSelectionOutcome, BestAudioPolicy, BestVideoPolicy, ChannelPreference,
+    ExactSelectionUnavailable, FormatSelectionPolicy, MissingLanguagePolicy,
+    PairCompatibilityStatus, SelectionExplanation, StreamPair, StreamPairingEngine,
+    VideoQualitySelectionEngine, VideoSelectionIntent, VideoSelectionOutcome,
 };
 pub use source::{SourceIdentity, SourceKind, UserIntent};
 pub use state::{RunId, StageStatus, TaskStage};

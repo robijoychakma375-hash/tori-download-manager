@@ -56,13 +56,18 @@ impl OutputContainer {
                     || vc.starts_with("hvc")
                     || vc.starts_with("h265")
                     || vc.starts_with("av01")
+                    || vc == "av1"
                     || vc.starts_with("vp9")
+                    || vc.starts_with("vp09")
+                    || vc.starts_with("mp4v")
+                    || vc == "mpeg4"
             }
             Self::Webm => {
                 vc.starts_with("vp8")
                     || vc.starts_with("vp9")
                     || vc.starts_with("vp09")
                     || vc.starts_with("av01")
+                    || vc == "av1"
             }
             Self::Mkv | Self::Ts | Self::RawDirect(_) => true,
             Self::Mp3 | Self::M4a | Self::Opus | Self::Flac => false,
