@@ -1,57 +1,75 @@
 /* Tori design tokens. Light = :root, Dark = [data-theme="dark"] */
 :root {
+  color-scheme: light;
   --win: #f5f5f8;
   --panel: #fff;
+  --surface-sub: #efeff4;
   --pline: rgba(0, 0, 0, 0.08);
   --tb1: rgba(252, 252, 254, 0.94);
   --tb2: rgba(243, 243, 247, 0.94);
   --tbl: rgba(0, 0, 0, 0.13);
   --txt: #1d1d1f;
-  --mut: #86868b;
+  --mut: #636369;
   --ttl: #3a3a3c;
   --blue: var(--a2);
   --link: var(--a2);
-  --green: #1faa59;
+  --green: #15803d;
+  --ok-bg: rgba(21, 128, 61, 0.1);
+  --ok-border: rgba(21, 128, 61, 0.28);
+  --warn: #b45309;
+  --warn-bg: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(180, 83, 9, 0.32);
   --bar: var(--a3);
   --seg: var(--a3);
   --field: #fff;
-  --fline: rgba(0, 0, 0, 0.16);
+  --fline: rgba(0, 0, 0, 0.22);
   --b1: #fff;
   --b2: #f7f7f9;
-  --bline: rgba(0, 0, 0, 0.14);
+  --bline: rgba(0, 0, 0, 0.16);
   --sel: var(--a4);
   --alt: rgba(0, 0, 0, 0.022);
   --row: #fff;
   --side: rgba(236, 236, 243, 0.88);
-  --bad: #e5484d;
+  --bad: #c81e1e;
+  --bad-bg: rgba(200, 30, 30, 0.09);
+  --bad-border: rgba(200, 30, 30, 0.3);
   --desk: #c9c7f2;
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --win: #232326;
   --panel: #2b2b30;
-  --pline: rgba(255, 255, 255, 0.08);
+  --surface-sub: #1f1f24;
+  --pline: rgba(255, 255, 255, 0.09);
   --tb1: rgba(54, 54, 60, 0.96);
   --tb2: rgba(45, 45, 50, 0.96);
   --tbl: rgba(0, 0, 0, 0.5);
   --txt: #f2f2f4;
-  --mut: #98989f;
+  --mut: #a4a4ad;
   --ttl: #e5e5e7;
   --blue: var(--at);
   --link: var(--at);
-  --green: #32d74b;
+  --green: #4ade80;
+  --ok-bg: rgba(74, 222, 128, 0.14);
+  --ok-border: rgba(74, 222, 128, 0.32);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.13);
+  --warn-border: rgba(251, 191, 36, 0.34);
   --bar: var(--ab);
   --seg: var(--ab);
   --field: #1c1c1f;
-  --fline: rgba(255, 255, 255, 0.15);
+  --fline: rgba(255, 255, 255, 0.18);
   --b1: #4a4a50;
   --b2: #3e3e43;
-  --bline: rgba(255, 255, 255, 0.13);
+  --bline: rgba(255, 255, 255, 0.15);
   --sel: var(--a3);
   --alt: rgba(255, 255, 255, 0.03);
   --row: #1e1e21;
   --side: rgba(37, 37, 42, 0.92);
-  --bad: #ff6b6b;
+  --bad: #ff7b7b;
+  --bad-bg: rgba(255, 107, 107, 0.14);
+  --bad-border: rgba(255, 107, 107, 0.35);
   --desk: #0d0d14;
 }
 

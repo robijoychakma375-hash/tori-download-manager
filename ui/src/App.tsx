@@ -20,13 +20,15 @@ import { ToolBar } from './components/ToolBar';
 import { SideBar } from './components/SideBar';
 import { DownloadTable } from './components/DownloadTable';
 import { StatusBar } from './components/StatusBar';
-import { AddDownloadModal } from './components/AddDownloadModal';
+import { AddDownloadV2 } from './components/AddDownloadV2';
+import { RescheduleModal } from './components/RescheduleModal';
 import { DownloadToast } from './components/DownloadToast';
 import { SettingsModal } from './components/SettingsModal';
 import { ContextMenu } from './components/ContextMenu';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { PlaylistModal } from './components/PlaylistModal';
-import { typeOfJob, isMediaPageUrl } from './utils';
+import { Gate38_4VisualQaHarness } from './qa/Gate38_4VisualQaHarness';
+import { typeOfJob } from './utils';
 import { checkForUpdate } from './updater';
 import type { Update } from '@tauri-apps/plugin-updater';
 
@@ -264,6 +266,13 @@ export function App() {
   const windowMode = urlParams.get('window');
   const windowJobId = urlParams.get('id');
 
+  // Strictly DEV-only privacy-safe visual QA harness (tree-shaken from production builds)
+  const qaScene = import.meta.env.DEV ? urlParams.get('qa_scene') : null;
+  if (qaScene) {
+    const qaTheme = urlParams.get('theme') === 'light' ? 'light' : 'dark';
+    return <Gate38_4VisualQaHarness scene={qaScene} theme={qaTheme} />;
+  }
+
   if (windowMode === 'toast' || windowMode === 'progress') {
     document.documentElement.classList.add('toast-mode');
     return <DownloadToast initialId={windowJobId || undefined} />;
@@ -384,6 +393,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     }
     return null;
   });
+  const [rescheduleJob, setRescheduleJob] = useState<DownloadJob | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -969,97 +979,22 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
   }, []);
 
   // Actions
-  const handleAddMedia = async (args: {
-    url: string;
-    formatId: string;
-    filename: string;
-    destination: string;
-    startImmediately: boolean;
-    thumbnailUrl?: string | null;
-    scheduledAt?: string | null;
-  }) => {
-    try {
-      const job = await invoke<DownloadJob>('create_media_download', {
-        args: {
-          url: args.url,
-          format_id: args.formatId,
-          filename: args.filename,
-          destination: args.destination || null,
-          priority: 'normal',
-          thumbnail_url: args.thumbnailUrl || null,
-          start_immediately: args.startImmediately,
-          scheduled_at: args.scheduledAt || null,
-        },
-      });
-
+  const handleAddV2Submitted = useCallback(
+    async (job: DownloadJob, started: boolean) => {
       if (currentCategory === 'fin') {
         setCurrentCategory('all');
       }
-
       await loadDownloads();
       showToast(
-        args.scheduledAt
-          ? `Scheduled media download: ${job.filename}`
-          : args.startImmediately
-            ? `Started media download: ${job.filename}`
-            : `Queued media download: ${job.filename}`
+        job.scheduled_at
+          ? `Scheduled download: ${job.filename}`
+          : started
+            ? `Started download: ${job.filename}`
+            : `Added to queue: ${job.filename}`
       );
-    } catch (err: unknown) {
-      showToast(`Error adding media download: ${String(err)}`);
-      throw err;
-    }
-  };
-
-  const handleAddUrls = async (
-    urls: string[],
-    dir: string,
-    _connections: number,
-    startImmediately: boolean,
-    scheduledAt?: string | null
-  ) => {
-    let createdCount = 0;
-    for (const url of urls) {
-      try {
-        if (isMediaPageUrl(url)) {
-          await invoke<DownloadJob>('create_media_download', {
-            args: {
-              url,
-              format_id: 'best',
-              filename: null,
-              destination: dir || null,
-              priority: 'normal',
-              thumbnail_url: null,
-              start_immediately: startImmediately,
-              scheduled_at: scheduledAt || null,
-            },
-          });
-        } else {
-          await invoke<DownloadJob>('create_download', {
-            url,
-            destination: dir || null,
-            priority: 'normal',
-            referer: null,
-            userAgent: null,
-            scheduledAt: scheduledAt || null,
-            startImmediately,
-          });
-        }
-        createdCount++;
-      } catch (err) {
-        showToast(`Error adding ${url}: ${String(err)}`);
-      }
-    }
-
-    if (currentCategory === 'fin') {
-      setCurrentCategory('all');
-    }
-    await loadDownloads();
-    showToast(
-      scheduledAt
-        ? `Scheduled ${createdCount} download(s)`
-        : `Added ${createdCount} download(s)`
-    );
-  };
+    },
+    [currentCategory, loadDownloads, showToast]
+  );
 
   const handleTogglePause = useCallback(
     async (job: DownloadJob) => {
@@ -1115,32 +1050,12 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     [showToast]
   );
 
-  const handleReschedule = async (job: DownloadJob) => {
-    const defaultVal = job.scheduled_at
-      ? new Date(job.scheduled_at).toISOString().slice(0, 16)
-      : new Date(Date.now() + 3600000).toISOString().slice(0, 16);
+  const handleReschedule = useCallback((job: DownloadJob) => {
+    setRescheduleJob(job);
+  }, []);
 
-    const promptValue = window.prompt(
-      'Enter new scheduled date and time (YYYY-MM-DDTHH:MM), or leave empty to clear schedule and queue for download:',
-      defaultVal
-    );
-    if (promptValue === null) return;
-
-    let isoScheduled: string | null = null;
-    if (promptValue.trim() !== '') {
-      const parsed = new Date(promptValue.trim());
-      if (isNaN(parsed.getTime())) {
-        showToast('Invalid date/time format.');
-        return;
-      }
-      if (parsed.getTime() <= Date.now()) {
-        showToast('Scheduled time must be in the future.');
-        return;
-      }
-      isoScheduled = parsed.toISOString();
-    }
-
-    try {
+  const handleConfirmReschedule = useCallback(
+    async (job: DownloadJob, isoScheduled: string | null) => {
       await invoke('reschedule_download', { id: job.id, scheduledAt: isoScheduled });
       await loadDownloads();
       showToast(
@@ -1148,10 +1063,9 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
           ? `Rescheduled ${job.filename}`
           : `Schedule cleared — queued ${job.filename}`
       );
-    } catch (err) {
-      showToast(`Error rescheduling: ${String(err)}`);
-    }
-  };
+    },
+    [loadDownloads, showToast]
+  );
 
   const handleOpenProgress = useCallback(
     async (job: DownloadJob) => {
@@ -1376,7 +1290,10 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsAddModalOpen(false);
+        if (isAddModalOpen || rescheduleJob !== null) {
+          // Native <dialog> modals manage Escape themselves (cancelling discovery first if active).
+          return;
+        }
         setPlaylistModalState(null);
         setIsSettingsModalOpen(false);
         setDeleteConfirmJobs(null);
@@ -1576,15 +1493,25 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
 
       {/* ================= MODALS & POPUPS ================= */}
       {isAddModalOpen && (
-        <AddDownloadModal
+        <AddDownloadV2
+          initialUrl={urlParams.get('url') || undefined}
           defaultDir={settings.dir}
           defaultConnections={settings.con}
           onClose={() => setIsAddModalOpen(false)}
-          onSubmit={handleAddUrls}
-          onSubmitMedia={handleAddMedia}
+          onSubmitted={(job, started) => {
+            void handleAddV2Submitted(job, started);
+          }}
           onOpenPlaylist={(url) => {
             openPlaylistDialog(url);
           }}
+        />
+      )}
+
+      {rescheduleJob !== null && (
+        <RescheduleModal
+          job={rescheduleJob}
+          onClose={() => setRescheduleJob(null)}
+          onConfirm={handleConfirmReschedule}
         />
       )}
 

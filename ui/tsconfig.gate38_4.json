@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "noImplicitReturns": true,
+    "noEmit": true
+  },
+  "include": [
+    "src/types/downloadV2.ts",
+    "src/ipc/tauriClient.ts",
+    "src/state/downloadDiscovery.ts",
+    "src/components/AddDownloadV2/**/*.ts",
+    "src/components/AddDownloadV2/**/*.tsx",
+    "src/components/RescheduleModal.tsx"
+  ]
+}

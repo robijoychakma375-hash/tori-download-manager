@@ -1,0 +1,750 @@
+/* Gate 38.4 — Add New Download V2 Compact Windows Desktop Dialog Styles */
+/* Uses canonical TORI tokens.css exclusively (zero hardcoded dark-only colors, zero backdrop blur). */
+
+dialog.addv2-dialog {
+  padding: 0;
+  border: 1px solid var(--bline);
+  border-radius: var(--radius-window, 8px);
+  background: var(--win);
+  color: var(--txt);
+  width: min(660px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: min(620px, calc(100vh - 32px));
+  margin: auto;
+  overflow: hidden;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.38);
+  font-family: var(--font);
+  font-size: 13px;
+}
+
+dialog.addv2-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.addv2-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.addv2-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+[data-theme="dark"] dialog.addv2-dialog {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) inset, 0 20px 56px rgba(0, 0, 0, 0.65);
+}
+
+/* Header */
+.addv2-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 6px 0 14px;
+  background: var(--tb1);
+  border-bottom: 1px solid var(--pline);
+  flex: none;
+}
+
+.addv2-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.addv2-brand-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: var(--accent-grad);
+  display: inline-grid;
+  place-items: center;
+  color: #fff;
+  flex: none;
+}
+
+.addv2-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ttl);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.addv2-close-btn {
+  all: unset;
+  box-sizing: border-box;
+  width: 32px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 5px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--txt);
+  cursor: pointer;
+}
+
+.addv2-close-btn:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+/* Single internal scrollable body — zero double scrollbars */
+.addv2-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Focus indicators — WCAG 2.4.7 & 1.4.11 compliant across all interactive controls */
+.addv2-dialog :is(button, input, select, summary, [role="tab"], [role="option"]):focus-visible {
+  outline: 2px solid var(--a3);
+  outline-offset: 2px;
+}
+
+/* URL Input Row */
+.addv2-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.addv2-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.addv2-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--txt);
+}
+
+.addv2-hint {
+  font-size: 11px;
+  color: var(--mut);
+}
+
+.addv2-url-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.addv2-url-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  background: var(--field);
+  border: 1px solid var(--fline);
+  border-radius: var(--radius-ctl, 5px);
+  color: var(--txt);
+  font: inherit;
+  font-size: 12.5px;
+  user-select: text;
+}
+
+.addv2-url-input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.addv2-btn-compact {
+  min-width: 0;
+  height: 30px;
+  line-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 5px;
+}
+
+.addv2-btn-icon {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12px;
+}
+
+/* Status & Error Cards */
+.addv2-status-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--pline);
+  min-height: 60px;
+}
+
+.addv2-status-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.addv2-status-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.addv2-progress-bar {
+  width: 100%;
+  max-width: 280px;
+  height: 5px;
+  accent-color: var(--a3);
+}
+
+.addv2-alert {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.addv2-alert-error {
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-border);
+  color: var(--txt);
+}
+
+.addv2-alert-warn {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--txt);
+}
+
+.addv2-alert-info {
+  background: var(--panel);
+  border: 1px solid var(--bline);
+  color: var(--txt);
+}
+
+.addv2-alert-ok {
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-border);
+  color: var(--txt);
+}
+
+.addv2-alert-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.addv2-alert-icon {
+  flex: none;
+  margin-top: 1px;
+}
+
+.addv2-alert-error .addv2-alert-icon {
+  color: var(--bad);
+}
+
+.addv2-alert-warn .addv2-alert-icon {
+  color: var(--warn);
+}
+
+.addv2-alert-ok .addv2-alert-icon {
+  color: var(--green);
+}
+
+.addv2-alert-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+  align-items: center;
+}
+
+/* Media Preview Card (aspect-ratio locked thumbnail -> zero CLS) */
+.addv2-preview-card {
+  display: flex;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: var(--panel);
+  border: 1px solid var(--pline);
+  align-items: center;
+}
+
+.addv2-thumb-box {
+  width: 112px;
+  height: 63px;
+  aspect-ratio: 16 / 9;
+  border-radius: 5px;
+  background: var(--surface-sub);
+  border: 1px solid var(--pline);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--mut);
+}
+
+.addv2-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.addv2-preview-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.addv2-preview-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--txt);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.addv2-preview-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--mut);
+}
+
+.addv2-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--surface-sub);
+  border: 1px solid var(--pline);
+  color: var(--txt);
+  white-space: nowrap;
+}
+
+.addv2-badge-accent {
+  background: rgb(var(--ar) / 0.14);
+  border-color: rgb(var(--ar) / 0.34);
+  color: var(--blue);
+}
+
+.addv2-badge-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.addv2-badge-ok {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--green);
+}
+
+.addv2-badge-bad {
+  background: var(--bad-bg);
+  border-color: var(--bad-border);
+  color: var(--bad);
+}
+
+/* Video / Audio Tabs (modern-web-guidance WCAG 1.4.1 non-color underline cue) */
+.addv2-tablist {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--pline);
+  padding-bottom: 2px;
+}
+
+.addv2-tab {
+  all: unset;
+  box-sizing: border-box;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 28px;
+  padding: 0 14px;
+  border-radius: 5px 5px 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--mut);
+  cursor: pointer;
+}
+
+.addv2-tab:hover {
+  color: var(--txt);
+  background: var(--surface-sub);
+}
+
+.addv2-tab[aria-selected="true"] {
+  color: var(--txt);
+  background: var(--panel);
+}
+
+.addv2-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px -3px 4px;
+  border-block-end: 2.5px solid var(--a3);
+}
+
+.addv2-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Structured Quality Picker List */
+.addv2-section-card {
+  background: var(--panel);
+  border: 1px solid var(--pline);
+  border-radius: 7px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.addv2-quality-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 176px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.addv2-quality-option {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--pline);
+  background: var(--field);
+  color: var(--txt);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.addv2-quality-option:hover:not([disabled]) {
+  border-color: var(--a3);
+  background: var(--surface-sub);
+}
+
+.addv2-quality-option[aria-pressed="true"],
+.addv2-quality-option.selected {
+  border-color: var(--a3);
+  background: rgb(var(--ar) / 0.14);
+}
+
+.addv2-quality-option[disabled] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.addv2-quality-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.addv2-quality-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--mut);
+  font-size: 11.5px;
+}
+
+/* Compact 2-column form rows */
+.addv2-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.addv2-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.addv2-select,
+.addv2-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--field);
+  border: 1px solid var(--fline);
+  border-radius: var(--radius-ctl, 5px);
+  color: var(--txt);
+  font: inherit;
+  font-size: 12px;
+  user-select: text;
+}
+
+.addv2-select option {
+  background: var(--field);
+  color: var(--txt);
+}
+
+.addv2-input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+/* Audio Profile Chips */
+.addv2-profile-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.addv2-profile-btn {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid var(--bline);
+  background: var(--field);
+  color: var(--txt);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.addv2-profile-btn[aria-pressed="true"] {
+  border-color: var(--a3);
+  background: rgb(var(--ar) / 0.16);
+  color: var(--txt);
+  box-shadow: inset 0 -2px 0 var(--a3);
+}
+
+.addv2-profile-btn[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Expandable details (Format details & Advanced options) */
+.addv2-details {
+  border: 1px solid var(--pline);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.addv2-details > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 7px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--txt);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+}
+
+.addv2-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.addv2-details-body {
+  padding: 0 11px 10px;
+  border-top: 1px solid var(--pline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.addv2-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 12px;
+  font-size: 11.5px;
+}
+
+.addv2-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.addv2-kv-k {
+  color: var(--mut);
+  flex: none;
+}
+
+.addv2-kv-v {
+  color: var(--txt);
+  font-weight: 500;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.addv2-mono {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+/* Playlist Preview List */
+.addv2-playlist-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid var(--pline);
+  border-radius: 5px;
+  background: var(--field);
+}
+
+.addv2-playlist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--pline);
+  font-size: 11.5px;
+}
+
+.addv2-playlist-item:last-child {
+  border-bottom: 0;
+}
+
+.addv2-playlist-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Footer (always accessible, never pushed offscreen) */
+.addv2-footer {
+  flex: none;
+  border-top: 1px solid var(--pline);
+  background: var(--tb1);
+  padding: 8px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.addv2-capability-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--txt);
+}
+
+.addv2-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.addv2-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.addv2-error-text {
+  color: var(--bad);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.addv2-sr-only {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+/* Responsive adjustments for 800x540 minimum window and 125%-150% Windows DPI scaling */
+@media (max-width: 600px) {
+  .addv2-grid-2,
+  .addv2-kv-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .addv2-preview-card {
+    align-items: flex-start;
+  }
+
+  .addv2-thumb-box {
+    width: 88px;
+    height: 50px;
+  }
+}

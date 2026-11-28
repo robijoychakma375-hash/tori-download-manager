@@ -247,14 +247,15 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
         className="win pop"
         id="playlist-modal"
         style={{
-          width: 660,
-          maxHeight: '90vh',
+          width: 'min(660px, calc(100vw - 32px))',
+          maxHeight: 'min(620px, calc(100vh - 32px))',
           display: 'flex',
           flexDirection: 'column',
-          background: 'var(--surface-2, #18181b)',
-          border: '1px solid var(--border-subtle, #27272a)',
-          borderRadius: '12px',
-          boxShadow: '0 20px 40px rgba(0,0,0,0.5)',
+          background: 'var(--win)',
+          color: 'var(--txt)',
+          border: '1px solid var(--bline)',
+          borderRadius: '8px',
+          boxShadow: '0 20px 40px rgba(0,0,0,0.35)',
           overflow: 'hidden',
           zIndex: 60,
         }}
@@ -265,12 +266,14 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
           {error && (
             <div
               className="bad"
+              role="alert"
               style={{
                 marginBottom: 12,
                 padding: '8px 12px',
                 borderRadius: 6,
-                background: 'rgba(239, 68, 68, 0.15)',
-                color: '#f87171',
+                background: 'var(--bad-bg)',
+                border: '1px solid var(--bad-border)',
+                color: 'var(--bad)',
                 fontSize: 12,
               }}
             >
@@ -281,7 +284,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
           {/* URL Input Bar if no playlist resolved yet */}
           {!playlist && (
             <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 13, color: 'var(--txt, #f4f4f5)', marginBottom: 6 }}>
+              <div style={{ fontSize: 13, color: 'var(--txt)', marginBottom: 6 }}>
                 Enter Playlist Address:
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
@@ -295,6 +298,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                   autoFocus
                 />
                 <button
+                  type="button"
                   className="btn def"
                   onClick={() => handleResolve(urlInput)}
                   disabled={loading || !urlInput.trim()}
@@ -307,18 +311,19 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
 
           {loading && (
             <div
+              role="status"
               style={{
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                padding: '40px 0',
-                gap: 12,
-                color: 'var(--txt-muted, #a1a1aa)',
+                padding: '32px 0',
+                gap: 10,
+                color: 'var(--mut)',
                 fontSize: 13,
               }}
             >
-              <div className="spinner" style={{ width: 28, height: 28 }} />
+              <progress style={{ width: 220, height: 6, accentColor: 'var(--a3)' }} aria-label="Fetching playlist" />
               <div>Fetching playlist information and video entries...</div>
             </div>
           )}
@@ -332,7 +337,8 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                   alignItems: 'center',
                   gap: 14,
                   padding: '10px 14px',
-                  background: 'var(--surface-1, #27272a)',
+                  background: 'var(--panel)',
+                  border: '1px solid var(--pline)',
                   borderRadius: 8,
                   marginBottom: 14,
                 }}
@@ -351,19 +357,23 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                   />
                 ) : (
                   <div
+                    aria-hidden="true"
                     style={{
                       width: 52,
                       height: 38,
                       borderRadius: 4,
-                      background: 'rgba(255,255,255,0.08)',
+                      background: 'var(--surface-sub)',
+                      border: '1px solid var(--pline)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      color: 'var(--accent, #6366f1)',
+                      color: 'var(--blue)',
                       flexShrink: 0,
                     }}
                   >
-                    ▶
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M4 6h12M4 12h12M4 18h8M17 14l4 3-4 3z" />
+                    </svg>
                   </div>
                 )}
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -371,7 +381,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                     style={{
                       fontSize: 14,
                       fontWeight: 600,
-                      color: 'var(--txt, #f4f4f5)',
+                      color: 'var(--txt)',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -383,7 +393,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                   <div
                     style={{
                       fontSize: 12,
-                      color: 'var(--txt-muted, #a1a1aa)',
+                      color: 'var(--mut)',
                       marginTop: 2,
                     }}
                   >
@@ -412,6 +422,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                 />
 
                 <button
+                  type="button"
                   className="btn"
                   style={{ height: 30, fontSize: 12, padding: '0 10px' }}
                   onClick={toggleSelectAll}
@@ -422,11 +433,11 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                 <div
                   style={{
                     fontSize: 12,
-                    color: 'var(--txt-muted, #a1a1aa)',
+                    color: 'var(--mut)',
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  Selected: <b style={{ color: 'var(--accent, #6366f1)' }}>{selectedIds.size}</b> / {playlist.items.length}
+                  Selected: <b style={{ color: 'var(--blue)' }}>{selectedIds.size}</b> / {playlist.items.length}
                 </div>
 
                 <select
@@ -454,9 +465,9 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                 style={{
                   maxHeight: 240,
                   overflowY: 'auto',
-                  border: '1px solid var(--border-subtle, #27272a)',
+                  border: '1px solid var(--pline)',
                   borderRadius: 6,
-                  background: 'var(--surface-0, #121214)',
+                  background: 'var(--field)',
                   marginBottom: 14,
                 }}
               >
@@ -465,7 +476,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                     style={{
                       padding: 20,
                       textAlign: 'center',
-                      color: 'var(--txt-muted, #a1a1aa)',
+                      color: 'var(--mut)',
                       fontSize: 12,
                     }}
                   >
@@ -489,16 +500,15 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                           alignItems: 'center',
                           gap: 10,
                           padding: '6px 12px',
-                          borderBottom: '1px solid var(--border-subtle, #27272a)',
+                          borderBottom: '1px solid var(--pline)',
                           background: isSelected
-                            ? 'rgba(99, 102, 241, 0.12)'
+                            ? 'rgb(var(--ar) / 0.14)'
                             : isUnavailable
-                            ? 'rgba(239, 68, 68, 0.05)'
+                            ? 'var(--bad-bg)'
                             : 'transparent',
                           cursor: isUnavailable ? 'not-allowed' : 'pointer',
                           opacity: isUnavailable ? 0.6 : 1,
                           userSelect: 'none',
-                          transition: 'background 0.15s ease',
                         }}
                       >
                         <input
@@ -506,13 +516,13 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                           checked={isSelected}
                           disabled={isUnavailable}
                           onChange={() => {}} // handled by parent div
-                          style={{ cursor: isUnavailable ? 'not-allowed' : 'pointer', accentColor: 'var(--accent, #6366f1)' }}
+                          style={{ cursor: isUnavailable ? 'not-allowed' : 'pointer', accentColor: 'var(--accent)' }}
                         />
 
                         <span
                           style={{
                             fontSize: 11,
-                            color: 'var(--txt-muted, #a1a1aa)',
+                            color: 'var(--mut)',
                             width: 24,
                             textAlign: 'right',
                           }}
@@ -538,7 +548,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                               width: 36,
                               height: 22,
                               borderRadius: 3,
-                              background: 'rgba(255,255,255,0.05)',
+                              background: 'var(--surface-sub)',
                               flexShrink: 0,
                             }}
                           />
@@ -549,10 +559,8 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                             flex: 1,
                             fontSize: 12,
                             color: isUnavailable
-                              ? 'var(--bad, #f87171)'
-                              : isSelected
-                              ? 'var(--txt, #f4f4f5)'
-                              : 'var(--txt-subtle, #d4d4d8)',
+                              ? 'var(--bad)'
+                              : 'var(--txt)',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -567,8 +575,8 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                                 fontSize: 10,
                                 padding: '1px 5px',
                                 borderRadius: 4,
-                                background: 'rgba(239,68,68,0.2)',
-                                color: '#f87171',
+                                background: 'var(--bad-bg)',
+                                color: 'var(--bad)',
                                 fontWeight: 600,
                               }}
                             >
@@ -580,7 +588,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                         <span
                           style={{
                             fontSize: 11,
-                            color: 'var(--txt-muted, #a1a1aa)',
+                            color: 'var(--mut)',
                             fontFamily: 'monospace',
                             flexShrink: 0,
                           }}
@@ -603,7 +611,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                   fontSize: 12,
                 }}
               >
-                <span style={{ color: 'var(--txt-muted, #a1a1aa)', width: 60 }}>Save to:</span>
+                <span style={{ color: 'var(--mut)', width: 60 }}>Save to:</span>
                 <input
                   className="in"
                   style={{ flex: 1, height: 28, fontSize: 12 }}
@@ -640,8 +648,8 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
         <div
           style={{
             padding: '12px 20px',
-            background: 'var(--surface-1, #202024)',
-            borderTop: '1px solid var(--border-subtle, #27272a)',
+            background: 'var(--tb1)',
+            borderTop: '1px solid var(--pline)',
             display: 'flex',
             justifyContent: 'flex-end',
             gap: 10,

@@ -223,6 +223,48 @@ pub enum FormatSelectionResult {
     Unsupported { reason: String },
 }
 
+/// Authoritative backend-derived runtime execution readiness classification (Gate 38.4 Phase 14).
+/// The frontend MUST consume this enum from Rust and MUST NOT invent or override execution support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RuntimeExecutionCapability {
+    /// Plan can be immediately submitted and executed by the current verified runtime.
+    ExecutableNow,
+    /// Plan can be persisted cleanly into the supported runtime queue/scheduler (e.g. scheduled direct HTTP).
+    QueueableForSupportedRuntime,
+    /// Planning succeeded, but execution requires a future Download System V2 gate (e.g. Gate 38.5/38.6).
+    RequiresFutureEngine,
+    /// Plan requires one or more missing or untrusted external tools.
+    RequiresTool,
+    /// Plan or selection cannot be executed (e.g. DRM, upcoming live, invalid/unavailable format).
+    Unsupported,
+}
+
+/// Structured runtime execution assessment attached to a planned or rejected V2 selection (Gate 38.4 Phase 14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeExecutionAssessment {
+    pub capability: RuntimeExecutionCapability,
+    pub can_start_now: bool,
+    pub can_queue: bool,
+    pub can_schedule: bool,
+    pub supports_custom_connections: bool,
+    pub max_supported_connections: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_gate: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_tools: Vec<ExternalToolRequirement>,
+    pub reason: String,
+}
+
+/// Combined atomic planning + authoritative runtime execution assessment payload for Gate 38.4 IPC.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FormatPlanWithCapability {
+    pub result: FormatSelectionResult,
+    pub execution: RuntimeExecutionAssessment,
+}
+
 /// Structured stale-metadata evaluation status (Phase 9 / `PLAN-07`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -264,6 +306,239 @@ pub struct PlaylistSelectionPlan {
 pub struct DownloadTaskPlanner;
 
 impl DownloadTaskPlanner {
+    /// Atomically runs deterministic format planning and evaluates authoritative runtime execution
+    /// capability so the UI receives both the immutable `TaskPlan` and truthful execution gating
+    /// in a single round trip (Gate 38.4 Phase 14 & Phase 15).
+    pub fn plan_with_capability(
+        catalog: &NormalizedFormatCatalog,
+        request: &FormatSelectionRequest,
+        tools: &ToolCapabilitiesSnapshot,
+    ) -> Result<FormatPlanWithCapability, V2Error> {
+        let result = Self::plan(catalog, request, tools)?;
+        let execution = Self::assess_selection_result_capability(&result, tools);
+        Ok(FormatPlanWithCapability { result, execution })
+    }
+
+    /// Evaluates authoritative runtime execution capability for any `FormatSelectionResult`.
+    pub fn assess_selection_result_capability(
+        result: &FormatSelectionResult,
+        tools: &ToolCapabilitiesSnapshot,
+    ) -> RuntimeExecutionAssessment {
+        match result {
+            FormatSelectionResult::Selected(plan) => {
+                Self::assess_runtime_execution_capability(plan, tools)
+            }
+            FormatSelectionResult::SelectionUnavailable(unavail) => RuntimeExecutionAssessment {
+                capability: RuntimeExecutionCapability::Unsupported,
+                can_start_now: false,
+                can_queue: false,
+                can_schedule: false,
+                supports_custom_connections: false,
+                max_supported_connections: 1,
+                runtime_adapter: None,
+                target_gate: None,
+                missing_tools: Vec::new(),
+                reason: format!(
+                    "Requested selection '{}' is unavailable: {}. Choose an available option before downloading.",
+                    unavail.requested, unavail.reason
+                ),
+            },
+            FormatSelectionResult::Unsupported { reason } => RuntimeExecutionAssessment {
+                capability: RuntimeExecutionCapability::Unsupported,
+                can_start_now: false,
+                can_queue: false,
+                can_schedule: false,
+                supports_custom_connections: false,
+                max_supported_connections: 1,
+                runtime_adapter: None,
+                target_gate: None,
+                missing_tools: Vec::new(),
+                reason: reason.clone(),
+            },
+        }
+    }
+
+    /// Authoritatively determines whether a `ValidatedSelectionPlan` can be executed by the
+    /// currently implemented runtime (Gate 38.4 Phase 14).
+    ///
+    /// Honesty guarantees:
+    /// - Direct HTTP plans (`OutputProfile::DirectFile`) are backed by the verified HTTP
+    ///   `DownloadManager` engine (`ExecutableNow` or `QueueableForSupportedRuntime` when scheduled).
+    /// - Missing or untrusted external tools always return `RequiresTool`.
+    /// - V2 media transfer (exact variant-bound yt-dlp / native HLS / native DASH / Live) and V2
+    ///   FFmpeg post-processing (`MuxStreamCopy`, `RemuxStreamCopy`, `ExtractAudio`,
+    ///   `TranscodeRequired`) return `RequiresFutureEngine` pointing explicitly to Gate 38.5 / 38.6
+    ///   rather than blindly forwarding into an incompatible legacy downloader or silently downgrading.
+    pub fn assess_runtime_execution_capability(
+        plan: &ValidatedSelectionPlan,
+        tools: &ToolCapabilitiesSnapshot,
+    ) -> RuntimeExecutionAssessment {
+        let task = plan.task_plan();
+        let processing = plan.processing_plan();
+
+        let missing_tools: Vec<ExternalToolRequirement> = task
+            .required_tools()
+            .iter()
+            .copied()
+            .filter(|req| !tools.is_tool_trusted_and_available(*req))
+            .collect();
+
+        if !missing_tools.is_empty() {
+            let names: Vec<&str> = missing_tools
+                .iter()
+                .map(|t| match t {
+                    ExternalToolRequirement::YtDlp => "yt-dlp",
+                    ExternalToolRequirement::Ffmpeg => "FFmpeg",
+                    ExternalToolRequirement::Ffprobe => "FFprobe",
+                })
+                .collect();
+            return RuntimeExecutionAssessment {
+                capability: RuntimeExecutionCapability::RequiresTool,
+                can_start_now: false,
+                can_queue: false,
+                can_schedule: false,
+                supports_custom_connections: false,
+                max_supported_connections: 1,
+                runtime_adapter: None,
+                target_gate: None,
+                missing_tools,
+                reason: format!(
+                    "Required trusted external tool(s) unavailable: {}. Verify External Tools before executing this plan.",
+                    names.join(", ")
+                ),
+            };
+        }
+
+        if !processing.decision.is_executable() || !processing.executable_with_current_tools {
+            return RuntimeExecutionAssessment {
+                capability: RuntimeExecutionCapability::Unsupported,
+                can_start_now: false,
+                can_queue: false,
+                can_schedule: false,
+                supports_custom_connections: false,
+                max_supported_connections: 1,
+                runtime_adapter: None,
+                target_gate: None,
+                missing_tools: Vec::new(),
+                reason: "Selected format/output plan is marked unsupported by the backend planner."
+                    .to_string(),
+            };
+        }
+
+        match task.output_profile() {
+            OutputProfile::DirectFile
+                if matches!(
+                    task.transfer_strategy(),
+                    TransferStrategy::HttpMultiChunk | TransferStrategy::HttpSingleStream
+                ) =>
+            {
+                let supports_multi = task.transfer_strategy() == TransferStrategy::HttpMultiChunk;
+                let max_conns = task.transfer_strategy().max_supported_connections();
+                let is_scheduled = task.scheduled_at().is_some();
+                RuntimeExecutionAssessment {
+                    capability: if is_scheduled {
+                        RuntimeExecutionCapability::QueueableForSupportedRuntime
+                    } else {
+                        RuntimeExecutionCapability::ExecutableNow
+                    },
+                    can_start_now: !is_scheduled,
+                    can_queue: true,
+                    can_schedule: true,
+                    supports_custom_connections: supports_multi,
+                    max_supported_connections: max_conns,
+                    runtime_adapter: Some("direct_http_engine_v1".to_string()),
+                    target_gate: None,
+                    missing_tools: Vec::new(),
+                    reason: if is_scheduled {
+                        "Validated Direct HTTP file plan is ready to be scheduled on the supported HTTP download engine."
+                            .to_string()
+                    } else if supports_multi {
+                        "Validated Direct HTTP file plan is executable now with HTTP Range multi-connection support."
+                            .to_string()
+                    } else {
+                        "Validated Direct HTTP file plan is executable now as a single-stream transfer (server does not advertise HTTP Range support)."
+                            .to_string()
+                    },
+                }
+            }
+            OutputProfile::AudioExtract => RuntimeExecutionAssessment {
+                capability: RuntimeExecutionCapability::RequiresFutureEngine,
+                can_start_now: false,
+                can_queue: false,
+                can_schedule: false,
+                supports_custom_connections: false,
+                max_supported_connections: 1,
+                runtime_adapter: None,
+                target_gate: Some("Gate 38.6".to_string()),
+                missing_tools: Vec::new(),
+                reason: "V2 audio extraction and FFmpeg conversion planning succeeded, but execution is gated until Gate 38.6 (Media Processing Pipeline) to prevent silent downgrade or format mismatch."
+                    .to_string(),
+            },
+            OutputProfile::LiveCapture => RuntimeExecutionAssessment {
+                capability: RuntimeExecutionCapability::RequiresFutureEngine,
+                can_start_now: false,
+                can_queue: false,
+                can_schedule: false,
+                supports_custom_connections: false,
+                max_supported_connections: 1,
+                runtime_adapter: None,
+                target_gate: Some("Gate 38.5".to_string()),
+                missing_tools: Vec::new(),
+                reason: "V2 live stream capture execution is gated until Gate 38.5–38.6."
+                    .to_string(),
+            },
+            OutputProfile::Video => {
+                let (target_gate, detail) = if matches!(
+                    task.transfer_strategy(),
+                    TransferStrategy::HlsSegmented | TransferStrategy::DashSegmented
+                ) {
+                    (
+                        "Gate 38.5",
+                        "V2 HLS/DASH variant-bound segmented transfer execution is scheduled for Gate 38.5; planning is verified, while Start Download and Queue remain disabled to avoid legacy format overrides.",
+                    )
+                } else if processing.decision.requires_ffmpeg() {
+                    (
+                        "Gate 38.6",
+                        "V2 strict FFmpeg stream-copy muxing/remuxing/transcoding execution is scheduled for Gate 38.6; planning is verified, while Start Download and Queue remain disabled to avoid silent container or format drift.",
+                    )
+                } else {
+                    (
+                        "Gate 38.5",
+                        "V2 strict media transfer execution is scheduled for Gate 38.5; planning is verified, while Start Download and Queue remain disabled to prevent forwarding strict V2 plans into the legacy best-fallback downloader.",
+                    )
+                };
+                RuntimeExecutionAssessment {
+                    capability: RuntimeExecutionCapability::RequiresFutureEngine,
+                    can_start_now: false,
+                    can_queue: false,
+                    can_schedule: false,
+                    supports_custom_connections: false,
+                    max_supported_connections: 1,
+                    runtime_adapter: None,
+                    target_gate: Some(target_gate.to_string()),
+                    missing_tools: Vec::new(),
+                    reason: detail.to_string(),
+                }
+            }
+            _ => RuntimeExecutionAssessment {
+                capability: RuntimeExecutionCapability::Unsupported,
+                can_start_now: false,
+                can_queue: false,
+                can_schedule: false,
+                supports_custom_connections: false,
+                max_supported_connections: 1,
+                runtime_adapter: None,
+                target_gate: None,
+                missing_tools: Vec::new(),
+                reason: format!(
+                    "Output profile {:?} with transfer strategy {:?} is not supported by the current runtime.",
+                    task.output_profile(),
+                    task.transfer_strategy()
+                ),
+            },
+        }
+    }
+
     /// Plans a validated, immutable `TaskPlan` from a `NormalizedFormatCatalog` + `FormatSelectionRequest`.
     pub fn plan(
         catalog: &NormalizedFormatCatalog,

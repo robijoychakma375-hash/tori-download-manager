@@ -17,7 +17,9 @@ use crate::engine::events::{DownloadEvent, EventBus};
 use crate::engine::governor::{ConcurrencyGovernor, GovernorConfig};
 use crate::engine::limiter::BandwidthLimiter;
 use crate::engine::planner::plan_chunks;
-use crate::engine::probe::{extract_safe_header_filename_candidate, sanitize_filename, ProbeResult};
+use crate::engine::probe::{
+    extract_safe_header_filename_candidate, sanitize_filename, ProbeResult,
+};
 use crate::engine::worker::{download_chunk_with_limiters, download_stream_with_limiters};
 use crate::engine::writer::PartFileWriter;
 use crate::error::{EngineError, Result};
@@ -538,7 +540,8 @@ impl DownloadManager {
     }
 
     pub fn set_max_retries(&self, retries: usize) {
-        self.max_retries.store(retries.clamp(0, 20), Ordering::SeqCst);
+        self.max_retries
+            .store(retries.clamp(0, 20), Ordering::SeqCst);
     }
 
     pub fn max_retries(&self) -> usize {
@@ -659,7 +662,10 @@ impl DownloadManager {
         }
 
         if mime.starts_with("video/")
-            || matches!(mime.as_str(), "application/x-matroska" | "application/matroska")
+            || matches!(
+                mime.as_str(),
+                "application/x-matroska" | "application/matroska"
+            )
         {
             "Video"
         } else if mime.starts_with("audio/") {
@@ -709,7 +715,10 @@ impl DownloadManager {
         if clean.is_empty() {
             return Ok(());
         }
-        if clean.chars().any(|c| c == '\0' || (c as u32) < 32 || c == '\x7f') {
+        if clean
+            .chars()
+            .any(|c| c == '\0' || (c as u32) < 32 || c == '\x7f')
+        {
             return Err(EngineError::InvalidDestination(
                 "Invalid destination path: control characters rejected.".to_string(),
             ));
@@ -769,11 +778,7 @@ impl DownloadManager {
         hint_filename_or_url: &str,
         explicit_dest: Option<&str>,
     ) -> PathBuf {
-        self.resolve_destination_folder_with_content_type(
-            hint_filename_or_url,
-            None,
-            explicit_dest,
-        )
+        self.resolve_destination_folder_with_content_type(hint_filename_or_url, None, explicit_dest)
     }
 
     pub fn resolve_destination_folder_with_content_type(
@@ -795,7 +800,11 @@ impl DownloadManager {
         let is_explicit_override = match safe_explicit {
             Some(clean) => {
                 let pa = Path::new(clean);
-                let pb = match default_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let pb = match default_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     Some(def) => PathBuf::from(def),
                     None => Self::get_system_download_dir(),
                 };
@@ -1044,7 +1053,8 @@ impl DownloadManager {
 
             let (tx, rx) = tokio::sync::oneshot::channel();
             if let Some((existing_id, ts)) = active.get(&normalized_url).cloned() {
-                if ts.elapsed() < Duration::from_millis(5000) && waiters.contains_key(&existing_id) {
+                if ts.elapsed() < Duration::from_millis(5000) && waiters.contains_key(&existing_id)
+                {
                     waiters.entry(existing_id.clone()).or_default().push(tx);
                     (existing_id, rx, true)
                 } else {
@@ -1250,17 +1260,20 @@ impl DownloadManager {
             );
             let temp_path = dir.join(&temp_filename);
 
-            let target_norm = target_path.to_string_lossy().replace('/', "\\").to_lowercase();
-            let temp_norm = temp_path.to_string_lossy().replace('/', "\\").to_lowercase();
+            let target_norm = target_path
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_lowercase();
+            let temp_norm = temp_path
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_lowercase();
 
             let used_by_existing_job = existing_jobs.iter().any(|j| {
                 j.state != JobState::Cancelled && {
                     let jt = j.target_path.replace('/', "\\").to_lowercase();
                     let jtmp = j.temp_path.replace('/', "\\").to_lowercase();
-                    jt == target_norm
-                        || jtmp == temp_norm
-                        || jt == temp_norm
-                        || jtmp == target_norm
+                    jt == target_norm || jtmp == temp_norm || jt == temp_norm || jtmp == target_norm
                 }
             });
 
@@ -1284,9 +1297,7 @@ impl DownloadManager {
 
     fn find_active_or_completed_job_for_url(&self, trimmed_url: &str) -> Option<DownloadJob> {
         self.db.list_jobs().ok()?.into_iter().find(|j| {
-            j.url == trimmed_url
-                && j.state != JobState::Failed
-                && j.state != JobState::Cancelled
+            j.url == trimmed_url && j.state != JobState::Failed && j.state != JobState::Cancelled
         })
     }
 
@@ -1514,6 +1525,8 @@ impl DownloadManager {
                 user_agent,
                 scheduled_at,
                 suggested_filename,
+                None,
+                false,
             )
             .await?;
 
@@ -1544,6 +1557,36 @@ impl DownloadManager {
             user_agent,
             scheduled_at,
             None,
+            None,
+            false,
+        )
+        .await
+    }
+
+    /// Additive Gate 38.4 direct HTTP download creation honoring validated per-download
+    /// `max_connections` (clamped 1..=32) and explicit `filename_override` without altering
+    /// legacy `create_download_to_destination` behavior or requiring any SQLite schema change.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_download_v2_direct(
+        &self,
+        url: &str,
+        explicit_destination: Option<&str>,
+        filename_override: Option<&str>,
+        priority: Priority,
+        max_connections: Option<u8>,
+        scheduled_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<DownloadJob> {
+        let clamped_con = max_connections.map(|c| (c as usize).clamp(1, 32));
+        self.create_download_inner(
+            url,
+            DestinationTarget::Configured(explicit_destination),
+            priority,
+            None,
+            None,
+            scheduled_at,
+            filename_override,
+            clamped_con,
+            filename_override.is_some(),
         )
         .await
     }
@@ -1588,6 +1631,8 @@ impl DownloadManager {
             user_agent,
             scheduled_at,
             suggested_filename,
+            None,
+            false,
         )
         .await
     }
@@ -1602,6 +1647,8 @@ impl DownloadManager {
         user_agent: Option<String>,
         scheduled_at: Option<chrono::DateTime<chrono::Utc>>,
         suggested_filename: Option<&str>,
+        max_connections_override: Option<usize>,
+        force_suggested_filename: bool,
     ) -> Result<DownloadJob> {
         if let DestinationTarget::Configured(Some(dest)) = destination_target {
             Self::validate_destination_path(dest)?;
@@ -1647,10 +1694,17 @@ impl DownloadManager {
         } else if is_torrent {
             (JobType::Torrent, sanitize_filename(&probe.filename))
         } else {
-            (
-                JobType::HttpFile,
-                choose_http_filename(&probe, suggested_filename),
-            )
+            let resolved_name = if force_suggested_filename {
+                suggested_filename
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(sanitize_filename)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| choose_http_filename(&probe, suggested_filename))
+            } else {
+                choose_http_filename(&probe, suggested_filename)
+            };
+            (JobType::HttpFile, resolved_name)
         };
 
         let dir = match destination_target {
@@ -1667,7 +1721,9 @@ impl DownloadManager {
         }
 
         let id = Uuid::new_v4().to_string();
-        let con = self.max_connections_per_download();
+        let con = max_connections_override
+            .map(|c| c.clamp(1, 32))
+            .unwrap_or_else(|| self.max_connections_per_download());
         let chunks = crate::engine::planner::plan_chunks_with_concurrency(
             &id,
             probe.total_bytes,
@@ -1717,6 +1773,12 @@ impl DownloadManager {
 
             self.db.insert_job(&job)?;
             self.db.save_chunks(&chunks)?;
+            if let Some(custom_con) = max_connections_override {
+                let key = format!("job_max_connections:{}", id);
+                let _ = self
+                    .db
+                    .set_setting(&key, &custom_con.clamp(1, 32).to_string());
+            }
             job
         };
 
@@ -1833,7 +1895,9 @@ impl DownloadManager {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn create_managed_media_download_with_all_options_scheduled_and_start<P: AsRef<Path>>(
+    pub async fn create_managed_media_download_with_all_options_scheduled_and_start<
+        P: AsRef<Path>,
+    >(
         &self,
         url: &str,
         format_id: &str,
@@ -2031,9 +2095,7 @@ impl DownloadManager {
             state: initial_state,
             error: None,
         });
-        event_bus.emit(DownloadEvent::OpenProgressWindow {
-            id: id.to_string(),
-        });
+        event_bus.emit(DownloadEvent::OpenProgressWindow { id: id.to_string() });
 
         let client_c = client.clone();
         let db_c = db.clone();
@@ -2272,7 +2334,9 @@ impl DownloadManager {
 
         self.db.delete_job(id)?;
         let _ = self.db.delete_setting(&format!("job_speed_limit:{}", id));
-        let _ = self.db.delete_setting(&format!("job_completion_opts:{}", id));
+        let _ = self
+            .db
+            .delete_setting(&format!("job_completion_opts:{}", id));
         self.job_rate_limiters.lock().unwrap().remove(id);
         self.active_job_telemetry.lock().unwrap().remove(id);
         self.event_bus
@@ -2562,9 +2626,19 @@ impl DownloadManager {
                 Arc::new(Mutex::new(HashMap::new()));
             let mut join_set: JoinSet<(usize, Result<u64>)> = JoinSet::new();
 
+            let per_job_conn_cap = db
+                .get_setting(&format!("job_max_connections:{}", download_id))
+                .ok()
+                .flatten()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .map(|c| c.clamp(1, 32));
+
             let mut effective_max_concurrency = adaptive_scheduler
                 .max_concurrency()
                 .min(governor.max_connections_per_host().max(1));
+            if let Some(cap) = per_job_conn_cap {
+                effective_max_concurrency = effective_max_concurrency.min(cap).max(1);
+            }
             if !can_parallel_write {
                 effective_max_concurrency = 1;
             } else if is_presigned_cdn {
@@ -2751,8 +2825,7 @@ impl DownloadManager {
 
                             let mut chunk_copy = next_chunk;
                             let client_c = client.clone();
-                            let url_c =
-                                job.resolved_url.clone().unwrap_or_else(|| job.url.clone());
+                            let url_c = job.resolved_url.clone().unwrap_or_else(|| job.url.clone());
                             let etag_c = job.etag.clone();
                             let lm_c = job.last_modified.clone();
                             let referer_c = job.referer.clone();
@@ -2806,8 +2879,7 @@ impl DownloadManager {
                             }
                         }
                     }
-                    if let Some(plan) = adaptive_scheduler.evaluate_straggler_split(&live_chunks)
-                    {
+                    if let Some(plan) = adaptive_scheduler.evaluate_straggler_split(&live_chunks) {
                         if let Some(permit) = governor.acquire_permit(&host) {
                             let orig_bound_opt = active_chunk_bounds
                                 .lock()
@@ -3276,7 +3348,10 @@ mod playlist_handoff_tests {
         let acked = manager.acknowledge_playlist_modal(&pending[0].request_id);
         assert!(acked);
 
-        let confirmation = req_task.await.unwrap().expect("Handoff must succeed after ack");
+        let confirmation = req_task
+            .await
+            .unwrap()
+            .expect("Handoff must succeed after ack");
         assert!(confirmation.confirmed);
         assert_eq!(confirmation.request_id, pending[0].request_id);
         assert_eq!(confirmation.url, pl_url);

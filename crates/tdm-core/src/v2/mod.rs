@@ -71,9 +71,10 @@ pub use output::{
 };
 pub use plan::{PlanRevision, RetryPolicy, TaskPlan, TaskPlanDraft, CURRENT_TASK_PLAN_VERSION};
 pub use planner::{
-    DownloadTaskPlanner, FormatSelectionMode, FormatSelectionRequest, FormatSelectionResult,
-    MetadataStalenessReport, MetadataStalenessStatus, PlaylistItemPlanOutcome,
-    PlaylistSelectionPlan, SelectionOrigin, StreamFingerprint, StreamSelectionFingerprint,
+    DownloadTaskPlanner, FormatPlanWithCapability, FormatSelectionMode, FormatSelectionRequest,
+    FormatSelectionResult, MetadataStalenessReport, MetadataStalenessStatus,
+    PlaylistItemPlanOutcome, PlaylistSelectionPlan, RuntimeExecutionAssessment,
+    RuntimeExecutionCapability, SelectionOrigin, StreamFingerprint, StreamSelectionFingerprint,
     ValidatedSelectionPlan,
 };
 pub use progress::{

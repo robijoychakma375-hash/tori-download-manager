@@ -83,8 +83,7 @@ pub fn run() {
 
     // Isolate WebView2 user profile whenever TORI_DATA_DIR is set so QA/test runs
     // never share or pollute the user's production WebView2 localStorage.
-    if std::env::var("TORI_DATA_DIR").is_ok()
-        && std::env::var("WEBVIEW2_USER_DATA_FOLDER").is_err()
+    if std::env::var("TORI_DATA_DIR").is_ok() && std::env::var("WEBVIEW2_USER_DATA_FOLDER").is_err()
     {
         let isolated_webview = data_dir.join("EBWebView");
         let _ = fs::create_dir_all(&isolated_webview);
@@ -187,8 +186,9 @@ pub fn run() {
     }
 
     let is_minimized_launch = Arc::new(std::sync::atomic::AtomicBool::new(is_minimized));
-    let server_token_handle =
-        Arc::new(tokio::sync::RwLock::new(None::<tdm_native_host::server::ServerTokenHandle>));
+    let server_token_handle = Arc::new(tokio::sync::RwLock::new(
+        None::<tdm_native_host::server::ServerTokenHandle>,
+    ));
     let srv_token_slot = server_token_handle.clone();
 
     let ipc_manager = manager.clone();
@@ -523,6 +523,10 @@ pub fn run() {
             probe_tool_capabilities_v2,
             build_format_catalog_v2,
             plan_format_selection_v2,
+            evaluate_execution_capability_v2,
+            plan_and_assess_v2,
+            submit_direct_download_v2,
+            fetch_safe_thumbnail_v2,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building TORI Download Manager desktop application");

@@ -11,7 +11,11 @@ pub const TRAY_ID: &str = "tori-system-tray";
 
 pub fn is_close_to_tray_enabled(manager: &DownloadManager) -> bool {
     let env_override = std::env::var("TORI_CLOSE_TO_TRAY").ok();
-    let saved_settings = manager.database().get_setting("app_settings").ok().flatten();
+    let saved_settings = manager
+        .database()
+        .get_setting("app_settings")
+        .ok()
+        .flatten();
     tdm_core::is_close_to_tray_enabled_from_settings(
         env_override.as_deref(),
         saved_settings.as_deref(),

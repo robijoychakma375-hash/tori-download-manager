@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager, State};
-use tdm_core::{
-    ChunkRecord, DownloadCompletionOptions, DownloadJob, DownloadStatusDetails,
-};
+use tdm_core::{ChunkRecord, DownloadCompletionOptions, DownloadJob, DownloadStatusDetails};
 
 static AUTO_OPENED_PROGRESS_IDS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static PROGRESS_WINDOW_CREATE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -135,9 +133,36 @@ fn validate_local_shell_path(path: &str) -> Result<PathBuf, String> {
 /// never be auto-executed silently via `open_on_complete`.
 pub fn is_auto_open_safe_extension(path: &str) -> bool {
     const DANGEROUS_EXTS: &[&str] = &[
-        "exe", "msi", "msp", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse",
-        "wsf", "wsh", "hta", "scr", "lnk", "com", "pif", "reg", "cpl", "msc", "jar", "dll",
-        "inf", "scf", "url", "appref-ms", "msix", "appx",
+        "exe",
+        "msi",
+        "msp",
+        "bat",
+        "cmd",
+        "ps1",
+        "psm1",
+        "psd1",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "wsf",
+        "wsh",
+        "hta",
+        "scr",
+        "lnk",
+        "com",
+        "pif",
+        "reg",
+        "cpl",
+        "msc",
+        "jar",
+        "dll",
+        "inf",
+        "scf",
+        "url",
+        "appref-ms",
+        "msix",
+        "appx",
     ];
     let ext = Path::new(path)
         .extension()
@@ -562,7 +587,10 @@ pub async fn frontend_ready(
 ) -> Result<(), String> {
     crate::lifecycle::log_event("FRONTEND", "READY", "Frontend reported visual readiness");
     state.manager.set_frontend_playlist_ready(true);
-    let has_pending_playlist = !state.manager.pending_playlist_requests_snapshot().is_empty();
+    let has_pending_playlist = !state
+        .manager
+        .pending_playlist_requests_snapshot()
+        .is_empty();
     if has_pending_playlist
         || !state
             .is_minimized_launch
@@ -897,7 +925,10 @@ pub async fn open_progress_window_internal(
 
     let is_minimized_launch = app
         .try_state::<crate::AppState>()
-        .map(|s| s.is_minimized_launch.load(std::sync::atomic::Ordering::SeqCst))
+        .map(|s| {
+            s.is_minimized_launch
+                .load(std::sync::atomic::Ordering::SeqCst)
+        })
         .unwrap_or(false);
 
     if let Err(reason) = tdm_core::should_auto_open_progress_window(
@@ -947,7 +978,10 @@ pub async fn open_progress_window_internal(
         .filter(|k| k.starts_with("progress_"))
         .count();
 
-    let mut url = format!("index.html?window=toast&id={}", url_encode_query_component(id));
+    let mut url = format!(
+        "index.html?window=toast&id={}",
+        url_encode_query_component(id)
+    );
     if let Some(t) = initial_theme {
         url.push_str(&format!("&theme={}", t));
     }
@@ -956,7 +990,9 @@ pub async fn open_progress_window_internal(
     }
 
     let initial_pct = match job.total_bytes {
-        Some(tot) if tot > 0 => ((job.downloaded_bytes as f64 / tot as f64) * 100.0).floor().clamp(0.0, 100.0) as u32,
+        Some(tot) if tot > 0 => ((job.downloaded_bytes as f64 / tot as f64) * 100.0)
+            .floor()
+            .clamp(0.0, 100.0) as u32,
         _ => 0,
     };
     let title = match job.state {
@@ -1005,7 +1041,8 @@ pub async fn open_progress_window_internal(
         (Some(sx), Some(sy)) => (Some(sx + cascade), Some(sy + cascade)),
         _ => (None, None),
     };
-    let (mut x, mut y) = get_clamped_toast_position(app, base_x, base_y, initial_width, initial_height);
+    let (mut x, mut y) =
+        get_clamped_toast_position(app, base_x, base_y, initial_width, initial_height);
     if saved_x.is_none() && cascade > 0.0 {
         x = (x - cascade).max(16.0);
         y = (y - cascade).max(16.0);
@@ -1304,7 +1341,10 @@ pub async fn update_toast_bounds(
     if let Some(win) = target {
         let _ = win.set_size(tauri::LogicalSize::new(w, h));
         let scale = win.scale_factor().unwrap_or(1.0);
-        let cur_pos = win.outer_position().ok().map(|p| (p.x as f64 / scale, p.y as f64 / scale));
+        let cur_pos = win
+            .outer_position()
+            .ok()
+            .map(|p| (p.x as f64 / scale, p.y as f64 / scale));
         if let Some((cx, cy)) = cur_pos {
             let (nx, ny) = get_clamped_toast_position(&app, Some(cx), Some(cy), w, h);
             if (nx - cx).abs() > 1.0 || (ny - cy).abs() > 1.0 {
@@ -1501,10 +1541,9 @@ pub async fn create_media_download(
         return Err("Missing media URL".to_string());
     }
 
-    let format_id = tdm_core::resolver::validate_format_id(
-        args.format_id.as_deref().unwrap_or("best"),
-    )
-    .map_err(|e| e.to_string())?;
+    let format_id =
+        tdm_core::resolver::validate_format_id(args.format_id.as_deref().unwrap_or("best"))
+            .map_err(|e| e.to_string())?;
 
     if let Some(ref d) = args.destination {
         tdm_core::DownloadManager::validate_destination_path(d).map_err(|e| e.to_string())?;
@@ -1689,7 +1728,12 @@ pub async fn open_external_tool_location(
     let loc = state
         .tools_manager
         .get_tool_location(parsed_id)
-        .ok_or_else(|| format!("Executable location for {} was not found", parsed_id.display_name()))?;
+        .ok_or_else(|| {
+            format!(
+                "Executable location for {} was not found",
+                parsed_id.display_name()
+            )
+        })?;
     let path_str = loc.to_string_lossy().to_string();
     open_folder(path_str.clone()).await?;
     Ok(path_str)
@@ -1806,12 +1850,11 @@ pub async fn build_format_catalog_v2(
 ) -> Result<tdm_core::v2::NormalizedFormatCatalog, String> {
     let coordinator = state.tools_manager.coordinator();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let tools =
-        tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
-            &coordinator,
-            &cancel,
-        )
-        .await;
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+        &coordinator,
+        &cancel,
+    )
+    .await;
     tdm_core::v2::NormalizedFormatCatalog::from_discovery_result(&discovery, &tools)
         .map_err(|e| e.to_string())
 }
@@ -1826,11 +1869,209 @@ pub async fn plan_format_selection_v2(
 ) -> Result<tdm_core::v2::FormatSelectionResult, String> {
     let coordinator = state.tools_manager.coordinator();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let tools =
-        tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
-            &coordinator,
-            &cancel,
-        )
-        .await;
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+        &coordinator,
+        &cancel,
+    )
+    .await;
     tdm_core::v2::DownloadTaskPlanner::plan(&catalog, &request, &tools).map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Download System V2 — Additive Runtime Capability & UI Commands (Gate 38.4)
+// ============================================================================
+
+/// Authoritatively evaluates whether a validated V2 selection plan can be executed by the
+/// current runtime (Gate 38.4 Phase 14). The frontend never guesses or overrides this verdict.
+#[tauri::command]
+pub async fn evaluate_execution_capability_v2(
+    plan: tdm_core::v2::ValidatedSelectionPlan,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::RuntimeExecutionAssessment, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+        &coordinator,
+        &cancel,
+    )
+    .await;
+    Ok(tdm_core::v2::DownloadTaskPlanner::assess_runtime_execution_capability(&plan, &tools))
+}
+
+/// Atomically runs format planning and runtime execution capability assessment in one IPC call.
+#[tauri::command]
+pub async fn plan_and_assess_v2(
+    catalog: tdm_core::v2::NormalizedFormatCatalog,
+    request: tdm_core::v2::FormatSelectionRequest,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::FormatPlanWithCapability, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+        &coordinator,
+        &cancel,
+    )
+    .await;
+    tdm_core::v2::DownloadTaskPlanner::plan_with_capability(&catalog, &request, &tools)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SubmitDirectDownloadV2Request {
+    pub url: String,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub max_connections: Option<u8>,
+    #[serde(default)]
+    pub start_immediately: bool,
+    #[serde(default)]
+    pub scheduled_at: Option<String>,
+}
+
+/// Strictly validated Direct HTTP submission command for Add New Download V2 (Gate 38.4 Phase 12 & 14).
+/// Rejects non-direct media/playlist/Mix/unsafe URLs rather than silently routing them to the
+/// legacy best-fallback media downloader.
+#[tauri::command]
+pub async fn submit_direct_download_v2(
+    request: SubmitDirectDownloadV2Request,
+    state: State<'_, AppState>,
+) -> Result<DownloadJob, String> {
+    let policy = tdm_core::v2::UrlSecurityPolicy::from_env();
+    let validated =
+        tdm_core::v2::DownloadInputController::validate_and_classify(&request.url, policy)
+            .map_err(|e| e.to_string())?;
+
+    if validated.preliminary_kind != tdm_core::v2::SourceKind::DirectHttp
+        || is_media_portal_url(&validated.canonical_url)
+    {
+        return Err(
+            "Direct HTTP submission accepts only validated direct file URLs; V2 media execution requires Gates 38.5–38.6."
+                .to_string(),
+        );
+    }
+
+    if let Some(ref d) = request.destination {
+        tdm_core::DownloadManager::validate_destination_path(d).map_err(|e| e.to_string())?;
+    }
+
+    let clean_filename = match request
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => {
+            tdm_core::v2::validate_safe_output_filename(name).map_err(|e| e.to_string())?;
+            Some(name.to_string())
+        }
+        None => None,
+    };
+
+    let prio = match request.priority.as_deref() {
+        Some("high") => tdm_core::Priority::High,
+        Some("low") => tdm_core::Priority::Low,
+        _ => tdm_core::Priority::Normal,
+    };
+
+    let parsed_sched = match request
+        .scheduled_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let dt = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| "Invalid scheduled_at timestamp (expected RFC 3339)".to_string())?
+                .with_timezone(&chrono::Utc);
+            if dt <= chrono::Utc::now() {
+                return Err("Scheduled time must be in the future.".to_string());
+            }
+            Some(dt)
+        }
+        None => None,
+    };
+
+    let job = state
+        .manager
+        .create_download_v2_direct(
+            &validated.canonical_url,
+            request.destination.as_deref(),
+            clean_filename.as_deref(),
+            prio,
+            request.max_connections,
+            parsed_sched,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if job.state != tdm_core::JobState::Scheduled {
+        if request.start_immediately {
+            state
+                .manager
+                .start_download(&job.id)
+                .map_err(|e| e.to_string())?;
+        } else if job.state != tdm_core::JobState::Paused {
+            let _ = state.manager.pause_download(&job.id);
+        }
+    }
+
+    Ok(job)
+}
+
+/// Fetches a remote preview thumbnail safely through TORI's SSRF-hardened, credential-free,
+/// memory-bounded HTTP client and verifies image magic bytes (JPEG/PNG/WEBP/GIF only — rejects
+/// SVG/HTML/JS and private/loopback endpoints), returning a safe `data:image/...;base64,...` URI.
+#[tauri::command]
+pub async fn fetch_safe_thumbnail_v2(url: String) -> Result<Option<String>, String> {
+    let policy = tdm_core::v2::UrlSecurityPolicy::from_env();
+    let validated = match tdm_core::v2::validate_url_with_policy(&url, policy).await {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let client = match tdm_core::v2::build_secure_http_client(policy) {
+        Ok(c) => c,
+        Err(_) => return Ok(None),
+    };
+    let resp = match client.get(validated.url.as_str()).send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => return Ok(None),
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let body = match tdm_core::v2::read_bounded_response(
+        resp,
+        tdm_core::v2::ResponseCategory::Custom(2 * 1024 * 1024),
+        &cancel,
+        std::time::Duration::from_secs(6),
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(_) => return Ok(None),
+    };
+    let bytes = &body.bytes;
+    if bytes.len() < 16 {
+        return Ok(None);
+    }
+    let mime = if bytes.starts_with(b"\xFF\xD8\xFF") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1A\n") {
+        "image/png"
+    } else if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else {
+        // Reject SVG, HTML, scripts, or unrecognized payloads.
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "data:{};base64,{}",
+        mime,
+        tdm_core::engine::thumbnail::base64_encode(bytes)
+    )))
 }

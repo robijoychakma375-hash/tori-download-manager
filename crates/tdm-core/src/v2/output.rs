@@ -1460,17 +1460,138 @@ impl OutputContainerDecisionEngine {
         })
     }
 
+    /// Materializes a shell-free, validated `Vec<String>` argv from a `MediaProcessingPlan`'s
+    /// `ffmpeg_arg_template` (Gate 38.4 Phase 19 defense-in-depth contract).
+    ///
+    /// Security & correctness invariants:
+    /// - Requires `plan.decision.requires_ffmpeg()` and `plan.executable_with_current_tools`.
+    /// - Rejects relative paths, NUL/control bytes, UNC/device paths, traversal (`..`), and
+    ///   FFmpeg protocol prefixes (e.g. `http:`, `concat:`, `pipe:`, `subfile:`) by requiring
+    ///   validated absolute local filesystem paths (`validate_safe_destination_root`).
+    /// - Validates the final output filename (`validate_safe_output_filename`) and enforces that
+    ///   its extension matches `plan.output_container.extension()` (preventing misleading or
+    ///   invalid output extensions even when `-f <muxer>` is supplied).
+    /// - Preserves the empirically verified `--` end-of-options separator before `<OUTPUT>`
+    ///   (proven valid on bundled FFmpeg `N-126374` and protective against leading-dash names).
+    /// - Never performs shell interpolation and guarantees zero unreplaced `<...>` placeholders.
+    pub fn materialize_ffmpeg_args(
+        plan: &MediaProcessingPlan,
+        input_primary: &Path,
+        input_secondary: Option<&Path>,
+        output_path: &Path,
+    ) -> Result<Vec<String>, V2Error> {
+        if !plan.decision.requires_ffmpeg() || !plan.executable_with_current_tools {
+            return Err(V2Error::UnsupportedResource(format!(
+                "processing plan decision {:?} cannot be materialized into an executable FFmpeg argv",
+                plan.decision
+            )));
+        }
+        if plan.ffmpeg_arg_template.is_empty() {
+            return Err(V2Error::InvalidTaskPlan(
+                "processing plan requires FFmpeg but ffmpeg_arg_template is empty".to_string(),
+            ));
+        }
+
+        let primary_str = validate_ffmpeg_local_path(input_primary, "input_primary")?;
+        let secondary_str = match input_secondary {
+            Some(p) => Some(validate_ffmpeg_local_path(p, "input_secondary")?),
+            None => None,
+        };
+        let output_str = validate_ffmpeg_local_path(output_path, "output_path")?;
+
+        let out_name = output_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| {
+                V2Error::InvalidDestinationPath(
+                    "FFmpeg output path must include a valid UTF-8 filename".to_string(),
+                )
+            })?;
+        validate_safe_output_filename(out_name)?;
+
+        let expected_ext = plan.output_container.extension();
+        let actual_ext = output_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        if actual_ext.is_empty() || !actual_ext.eq_ignore_ascii_case(expected_ext) {
+            return Err(V2Error::InvalidDestinationPath(format!(
+                "FFmpeg output extension '.{}' does not match planned container '.{}'",
+                actual_ext, expected_ext
+            )));
+        }
+
+        let has_video_placeholder = plan
+            .ffmpeg_arg_template
+            .iter()
+            .any(|t| t == "<INPUT_VIDEO>");
+        let has_audio_placeholder = plan
+            .ffmpeg_arg_template
+            .iter()
+            .any(|t| t == "<INPUT_AUDIO>");
+
+        let mut argv = Vec::with_capacity(plan.ffmpeg_arg_template.len());
+        for token in &plan.ffmpeg_arg_template {
+            if token == "<INPUT_VIDEO>" {
+                argv.push(primary_str.clone());
+            } else if token == "<INPUT_AUDIO>" {
+                if has_video_placeholder {
+                    let sec = secondary_str.as_ref().ok_or_else(|| {
+                        V2Error::InvalidTaskPlan(
+                            "muxing template requires both primary video and secondary audio input paths"
+                                .to_string(),
+                        )
+                    })?;
+                    argv.push(sec.clone());
+                } else {
+                    argv.push(primary_str.clone());
+                }
+            } else if token == "<OUTPUT>" {
+                argv.push(output_str.clone());
+            } else {
+                if token.contains('\0') || token.chars().any(|c| c.is_control()) {
+                    return Err(V2Error::SecurityPolicyRejected(
+                        "FFmpeg argument template contains disallowed control characters"
+                            .to_string(),
+                    ));
+                }
+                if token.starts_with('<') && token.ends_with('>') {
+                    return Err(V2Error::InvalidTaskPlan(format!(
+                        "unrecognized FFmpeg placeholder token '{}'",
+                        token
+                    )));
+                }
+                argv.push(token.clone());
+            }
+        }
+
+        if has_video_placeholder && has_audio_placeholder && secondary_str.is_none() {
+            return Err(V2Error::InvalidTaskPlan(
+                "missing secondary audio input path for muxing template".to_string(),
+            ));
+        }
+
+        Ok(argv)
+    }
+
     /// Generates and validates a safe Windows output filename with the exact extension matching
     /// `container`. Rejects invalid explicit filenames (path traversal, reserved device names,
     /// BiDi spoofing, ADS colons) rather than silently normalizing attacks (`OUT-08`, `OUT-09`, `EXT-08`, `SEC3-04`).
+    /// For `OutputContainer::RawDirect`, preserves an already-present valid file extension
+    /// (preventing double extensions like `ubuntu.iso.iso` or `ubuntu.iso.bin`).
     pub fn build_safe_output_filename(
         preferred_filename: Option<&str>,
         fallback_title: Option<&str>,
         container: &OutputContainer,
     ) -> Result<String, V2Error> {
         let ext = validate_container_token(container.extension())?;
+        let is_raw_direct = matches!(container, OutputContainer::RawDirect(_));
+
         if let Some(explicit) = preferred_filename {
             validate_safe_output_filename(explicit)?;
+            if is_raw_direct && has_valid_direct_extension(explicit) {
+                return Ok(explicit.to_string());
+            }
             let stem = strip_matching_or_known_media_extension(explicit, &ext);
             let candidate = format!("{}.{}", stem, ext);
             validate_safe_output_filename(&candidate)?;
@@ -1478,6 +1599,15 @@ impl OutputContainerDecisionEngine {
         }
 
         let raw_title = fallback_title.unwrap_or("media_download");
+        if is_raw_direct {
+            let trimmed_raw = raw_title.trim();
+            if !trimmed_raw.is_empty()
+                && has_valid_direct_extension(trimmed_raw)
+                && validate_safe_output_filename(trimmed_raw).is_ok()
+            {
+                return Ok(trimmed_raw.to_string());
+            }
+        }
         let sanitized_stem = sanitize_title_to_windows_stem(raw_title, &ext);
         let candidate = format!("{}.{}", sanitized_stem, ext);
         validate_safe_output_filename(&candidate)?;
@@ -1724,6 +1854,50 @@ fn strip_matching_or_known_media_extension<'a>(filename: &'a str, target_ext: &s
         }
     }
     filename
+}
+
+fn validate_ffmpeg_local_path(path: &Path, label: &str) -> Result<String, V2Error> {
+    if !path.is_absolute() {
+        return Err(V2Error::InvalidDestinationPath(format!(
+            "FFmpeg {} must be an absolute local path (relative or option-like paths rejected)",
+            label
+        )));
+    }
+    validate_safe_destination_root(path)?;
+    let s = path.to_str().ok_or_else(|| {
+        V2Error::InvalidDestinationPath(format!("FFmpeg {} is not valid UTF-8", label))
+    })?;
+    if s.starts_with('-') {
+        return Err(V2Error::SecurityPolicyRejected(format!(
+            "FFmpeg {} must not start with '-'",
+            label
+        )));
+    }
+    // Reject FFmpeg protocol smuggling (e.g. `http:...`, `concat:...`, `file:...`, `pipe:...`)
+    // while allowing standard Windows drive letters (`C:\...`).
+    if let Some(colon_idx) = s.find(':') {
+        let is_windows_drive = colon_idx == 1
+            && s.as_bytes()[0].is_ascii_alphabetic()
+            && matches!(s.as_bytes().get(2), Some(b'\\') | Some(b'/'));
+        if !is_windows_drive {
+            return Err(V2Error::SecurityPolicyRejected(format!(
+                "FFmpeg {} contains disallowed protocol/colon syntax",
+                label
+            )));
+        }
+    }
+    Ok(s.to_string())
+}
+
+fn has_valid_direct_extension(filename: &str) -> bool {
+    matches!(
+        filename.rsplit_once('.'),
+        Some((stem, ext))
+            if !stem.is_empty()
+                && !ext.is_empty()
+                && ext.len() <= 16
+                && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    )
 }
 
 fn split_stem_ext(filename: &str) -> (&str, Option<&str>) {
