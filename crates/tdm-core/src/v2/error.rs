@@ -161,6 +161,22 @@ pub enum V2Error {
 
     #[error("Database concurrency/persistence error: {0}")]
     DatabasePersistence(String),
+
+    #[error("Invalid HTTP byte range: {0}")]
+    InvalidRange(String),
+
+    #[error("Resource changed: {field} expected {expected}, actual {actual}")]
+    ResourceChanged {
+        field: String,
+        expected: String,
+        actual: String,
+    },
+
+    #[error("Transfer was cancelled")]
+    TransferCancelled,
+
+    #[error("Transfer execution failure: {0}")]
+    TransferError(String),
 }
 
 impl V2Error {
@@ -190,6 +206,24 @@ impl V2Error {
             Self::DatabaseMigration(msg) | Self::DatabasePersistence(msg) => {
                 FailureInfo::new(FailureCategory::DatabasePersistenceFailure, msg, stage)
                     .with_retryable(false)
+            }
+            Self::InvalidRange(msg) => {
+                FailureInfo::new(FailureCategory::HttpResponseFailure, msg, stage)
+            }
+            Self::ResourceChanged { field, expected, actual } => {
+                FailureInfo::new(
+                    FailureCategory::ResumeValidatorMismatch,
+                    format!("Resource changed on server: {} expected {} but got {}", field, expected, actual),
+                    stage,
+                )
+                .with_retryable(false)
+            }
+            Self::TransferCancelled => {
+                FailureInfo::new(FailureCategory::Cancellation, "Transfer was cancelled", stage)
+                    .with_retryable(false)
+            }
+            Self::TransferError(msg) => {
+                FailureInfo::new(FailureCategory::HttpResponseFailure, msg, stage)
             }
         }
     }
