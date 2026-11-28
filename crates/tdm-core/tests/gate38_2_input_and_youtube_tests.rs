@@ -67,6 +67,8 @@ fn build_sample_task(
             audio_format_id: Some("140".to_string()),
             video_codec: None,
             audio_codec: None,
+            video_stream_url: None,
+            audio_stream_url: None,
             container: container.clone(),
             requires_mux: false,
             requires_transcode: false,

@@ -1137,15 +1137,28 @@ export function useAddDownloadV2Controller(options: UseAddDownloadV2Options) {
       }));
 
       try {
-        const job = await client.submitDirectDownloadV2({
-          url: planned.task_plan.source.canonical_url,
-          destination: cur.destinationDir.trim() || null,
-          filename: cur.filename.trim() || planned.task_plan.output_plan.final_filename,
-          priority: cur.priority,
-          max_connections: exec.supports_custom_connections ? cur.connections : 1,
-          start_immediately: cur.isScheduled ? false : startImmediately,
-          scheduled_at: cur.isScheduled ? sched.iso : null,
-        });
+        const isPlannedMedia = planned && planned.task_plan.source_kind !== 'direct_http';
+        const job = isPlannedMedia
+          ? await client.submitPlannedDownloadV2({
+              plan: planned.task_plan,
+              destination: cur.destinationDir.trim() || null,
+              filename: cur.filename.trim() || planned.task_plan.output_plan.final_filename,
+              priority: cur.priority,
+              max_connections: exec.supports_custom_connections ? cur.connections : 1,
+              start_immediately: cur.isScheduled ? false : startImmediately,
+              scheduled_at: cur.isScheduled ? sched.iso : null,
+              video_stream_url: planned.task_plan.format_selection?.video_stream_url || null,
+              audio_stream_url: planned.task_plan.format_selection?.audio_stream_url || null,
+            })
+          : await client.submitDirectDownloadV2({
+              url: planned.task_plan.source.canonical_url,
+              destination: cur.destinationDir.trim() || null,
+              filename: cur.filename.trim() || planned.task_plan.output_plan.final_filename,
+              priority: cur.priority,
+              max_connections: exec.supports_custom_connections ? cur.connections : 1,
+              start_immediately: cur.isScheduled ? false : startImmediately,
+              scheduled_at: cur.isScheduled ? sched.iso : null,
+            });
         if (!mountedRef.current) return;
         setState((prev) => ({
           ...prev,

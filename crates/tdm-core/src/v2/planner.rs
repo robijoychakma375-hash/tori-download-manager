@@ -979,6 +979,8 @@ impl DownloadTaskPlanner {
                 audio_codec: entry
                     .audio_codec_family()
                     .map(|c| c.canonical_name().to_string()),
+                video_stream_url: None,
+                audio_stream_url: None,
                 container: container.clone(),
                 requires_mux: false,
                 requires_transcode: false,
@@ -1182,6 +1184,8 @@ impl DownloadTaskPlanner {
                     .and_then(|a| a.audio_codec_family())
                     .or_else(|| video_entry.audio_codec_family())
                     .map(|c| c.canonical_name().to_string()),
+                video_stream_url: None,
+                audio_stream_url: None,
                 container: output_decision.final_container.clone(),
                 requires_mux: output_decision.requires_mux,
                 requires_transcode: output_decision.requires_transcode,
@@ -1330,6 +1334,8 @@ impl DownloadTaskPlanner {
                 audio_codec: audio_entry
                     .audio_codec_family()
                     .map(|c| c.canonical_name().to_string()),
+                video_stream_url: None,
+                audio_stream_url: None,
                 container: extract_plan.output_container.clone(),
                 requires_mux: false,
                 requires_transcode: extract_plan.decision.requires_transcode(),

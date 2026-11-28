@@ -76,10 +76,20 @@ pub mod win_finalize {
     /// Performs same-volume atomic rename with durability flush.
     /// STRICT INVARIANT: `MOVEFILE_COPY_ALLOWED` is INTENTIONALLY EXCLUDED!
     pub fn same_volume_atomic_rename(from: &Path, to: &Path) -> std::io::Result<()> {
+        same_volume_rename_ex(from, to, true)
+    }
+
+    /// Performs same-volume atomic rename with optional replace_existing control.
+    /// When `replace_existing` is false, `MoveFileExW` fails atomically if destination already exists,
+    /// eliminating TOCTOU filename collision races.
+    pub fn same_volume_rename_ex(from: &Path, to: &Path, replace_existing: bool) -> std::io::Result<()> {
         let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
         let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
 
-        let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+        let mut flags = MOVEFILE_WRITE_THROUGH;
+        if replace_existing {
+            flags |= MOVEFILE_REPLACE_EXISTING;
+        }
         let ret = unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), flags) };
         if ret == 0 {
             Err(std::io::Error::last_os_error())
@@ -87,6 +97,22 @@ pub mod win_finalize {
             Ok(())
         }
     }
+}
+
+fn is_already_exists_os_error(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::AlreadyExists {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_FILE_EXISTS = 80, ERROR_ALREADY_EXISTS = 183
+        if let Some(code) = e.raw_os_error() {
+            if code == 80 || code == 183 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Hardened atomic publication engine.
@@ -114,7 +140,143 @@ impl SafeFinalizer {
             )));
         }
 
-        let target_dest = match collision_policy {
+        if let Some(parent) = destination_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                V2Error::InvalidDestinationPath(format!(
+                    "Failed to create destination directory {}: {}",
+                    parent.display(),
+                    e
+                ))
+            })?;
+        }
+
+        if is_reparse_point_or_symlink(destination_path) {
+            return Err(V2Error::SecurityPolicyRejected(format!(
+                "Target publication path is a symlink or reparse point: {}",
+                destination_path.display()
+            )));
+        }
+
+        #[cfg(windows)]
+        {
+            let is_same = win_finalize::is_same_volume(source_path, destination_path);
+            let final_target = if is_same {
+                debug!(
+                    "Same-volume publication detected (source: {}, dest: {})",
+                    source_path.display(),
+                    destination_path.display()
+                );
+                Self::atomic_same_volume_publish(source_path, destination_path, collision_policy)?
+            } else {
+                info!(
+                    "Cross-volume publication detected (source: {}, dest: {}). Using copy-verify-swap protocol",
+                    source_path.display(),
+                    destination_path.display()
+                );
+                Self::cross_volume_copy_verify_swap(source_path, destination_path, collision_policy)?
+            };
+            info!("Atomically published output -> {}", final_target.display());
+            Ok(final_target)
+        }
+
+        #[cfg(not(windows))]
+        {
+            Self::atomic_fallback_publish(source_path, destination_path, collision_policy)
+        }
+    }
+
+    #[cfg(windows)]
+    fn atomic_same_volume_publish(
+        source_path: &Path,
+        destination_path: &Path,
+        collision_policy: CollisionPolicy,
+    ) -> Result<PathBuf, V2Error> {
+        match collision_policy {
+            CollisionPolicy::Overwrite => {
+                win_finalize::same_volume_rename_ex(source_path, destination_path, true).map_err(|e| {
+                    V2Error::ProcessingError(format!(
+                        "Same-volume atomic MoveFileExW (Overwrite) failed from {} to {}: {}",
+                        source_path.display(),
+                        destination_path.display(),
+                        e
+                    ))
+                })?;
+                Ok(destination_path.to_path_buf())
+            }
+            CollisionPolicy::Fail => {
+                match win_finalize::same_volume_rename_ex(source_path, destination_path, false) {
+                    Ok(()) => Ok(destination_path.to_path_buf()),
+                    Err(e) if is_already_exists_os_error(&e) => {
+                        Err(V2Error::InvalidDestinationPath(format!(
+                            "Destination file already exists and collision policy is Fail: {}",
+                            destination_path.display()
+                        )))
+                    }
+                    Err(e) => Err(V2Error::ProcessingError(format!(
+                        "Same-volume atomic MoveFileExW (Fail) failed from {} to {}: {}",
+                        source_path.display(),
+                        destination_path.display(),
+                        e
+                    ))),
+                }
+            }
+            CollisionPolicy::AutoRename => {
+                match win_finalize::same_volume_rename_ex(source_path, destination_path, false) {
+                    Ok(()) => Ok(destination_path.to_path_buf()),
+                    Err(e) if is_already_exists_os_error(&e) => {
+                        // Atomic candidate loop: MoveFileExW without MOVEFILE_REPLACE_EXISTING guarantees
+                        // that candidate selection and file rename are completely race-free.
+                        let parent = destination_path.parent().unwrap_or_else(|| Path::new("."));
+                        let stem = destination_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("media");
+                        let ext = destination_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| format!(".{}", e))
+                            .unwrap_or_default();
+
+                        for i in 1..=9999 {
+                            let candidate = parent.join(format!("{} ({}){}", stem, i, ext));
+                            if is_reparse_point_or_symlink(&candidate) {
+                                continue;
+                            }
+                            match win_finalize::same_volume_rename_ex(source_path, &candidate, false) {
+                                Ok(()) => return Ok(candidate),
+                                Err(err) if is_already_exists_os_error(&err) => continue,
+                                Err(err) => {
+                                    return Err(V2Error::ProcessingError(format!(
+                                        "Same-volume atomic AutoRename candidate failed for {}: {}",
+                                        candidate.display(),
+                                        err
+                                    )))
+                                }
+                            }
+                        }
+                        Err(V2Error::InvalidDestinationPath(format!(
+                            "Exceeded collision rename iteration limit (9999) for {}",
+                            destination_path.display()
+                        )))
+                    }
+                    Err(e) => Err(V2Error::ProcessingError(format!(
+                        "Same-volume atomic MoveFileExW (AutoRename) failed from {} to {}: {}",
+                        source_path.display(),
+                        destination_path.display(),
+                        e
+                    ))),
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn atomic_fallback_publish(
+        source_path: &Path,
+        destination_path: &Path,
+        collision_policy: CollisionPolicy,
+    ) -> Result<PathBuf, V2Error> {
+        let target = match collision_policy {
             CollisionPolicy::Overwrite => destination_path.to_path_buf(),
             CollisionPolicy::Fail => {
                 if destination_path.exists() {
@@ -127,70 +289,22 @@ impl SafeFinalizer {
             }
             CollisionPolicy::AutoRename => Self::resolve_collision_rename(destination_path)?,
         };
-
-        if let Some(parent) = target_dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                V2Error::InvalidDestinationPath(format!(
-                    "Failed to create destination directory {}: {}",
-                    parent.display(),
-                    e
-                ))
-            })?;
+        if fs::rename(source_path, &target).is_err() {
+            Self::cross_volume_copy_verify_swap(source_path, &target, collision_policy)?;
         }
-
-        if is_reparse_point_or_symlink(&target_dest) {
-            return Err(V2Error::SecurityPolicyRejected(format!(
-                "Target publication path is a symlink or reparse point: {}",
-                target_dest.display()
-            )));
-        }
-
-        #[cfg(windows)]
-        {
-            let is_same = win_finalize::is_same_volume(source_path, &target_dest);
-            if is_same {
-                debug!(
-                    "Same-volume publication detected (source: {}, dest: {})",
-                    source_path.display(),
-                    target_dest.display()
-                );
-                win_finalize::same_volume_atomic_rename(source_path, &target_dest).map_err(
-                    |e| {
-                        V2Error::ProcessingError(format!(
-                            "Same-volume atomic MoveFileExW failed from {} to {}: {}",
-                            source_path.display(),
-                            target_dest.display(),
-                            e
-                        ))
-                    },
-                )?;
-            } else {
-                info!(
-                    "Cross-volume publication detected (source: {}, dest: {}). Using copy-verify-swap protocol",
-                    source_path.display(),
-                    target_dest.display()
-                );
-                Self::cross_volume_copy_verify_swap(source_path, &target_dest)?;
-            }
-        }
-
-        #[cfg(not(windows))]
-        {
-            if fs::rename(source_path, &target_dest).is_err() {
-                Self::cross_volume_copy_verify_swap(source_path, &target_dest)?;
-            }
-        }
-
-        info!("Atomically published output -> {}", target_dest.display());
-        Ok(target_dest)
+        Ok(target)
     }
 
     /// Cross-volume copy-verify-swap protocol:
     /// 1. Copy `src` to `dest.tmp.<uuid>` on destination volume.
     /// 2. Flush and verify file size.
-    /// 3. Rename `dest.tmp.<uuid>` -> `dest` within destination volume.
+    /// 3. Rename `dest.tmp.<uuid>` -> `dest` within destination volume using atomic same-volume policy.
     /// 4. Delete `src` only after atomic swap succeeds.
-    fn cross_volume_copy_verify_swap(src: &Path, dst: &Path) -> Result<(), V2Error> {
+    fn cross_volume_copy_verify_swap(
+        src: &Path,
+        dst: &Path,
+        collision_policy: CollisionPolicy,
+    ) -> Result<PathBuf, V2Error> {
         let parent = dst.parent().ok_or_else(|| {
             V2Error::InvalidDestinationPath(format!(
                 "Invalid destination path has no parent: {}",
@@ -260,37 +374,29 @@ impl SafeFinalizer {
             )));
         }
 
-        // 3. Same-volume atomic rename to target
+        // 3. Same-volume atomic publication of dest_temp to target destination
         #[cfg(windows)]
-        {
-            win_finalize::same_volume_atomic_rename(&dest_temp, dst).map_err(|e| {
+        let final_published = match Self::atomic_same_volume_publish(&dest_temp, dst, collision_policy) {
+            Ok(p) => p,
+            Err(e) => {
                 let _ = fs::remove_file(&dest_temp);
-                V2Error::ProcessingError(format!(
-                    "Final swap failed from {} to {}: {}",
-                    dest_temp.display(),
-                    dst.display(),
-                    e
-                ))
-            })?;
-        }
+                return Err(e);
+            }
+        };
 
         #[cfg(not(windows))]
-        {
-            fs::rename(&dest_temp, dst).map_err(|e| {
+        let final_published = {
+            if fs::rename(&dest_temp, dst).is_err() {
                 let _ = fs::remove_file(&dest_temp);
-                V2Error::ProcessingError(format!(
-                    "Final swap failed from {} to {}: {}",
-                    dest_temp.display(),
-                    dst.display(),
-                    e
-                ))
-            })?;
-        }
+                return Err(V2Error::ProcessingError("Cross volume swap failed".to_string()));
+            }
+            dst.to_path_buf()
+        };
 
         // 4. Safe cleanup of source file after verified swap
         let _ = fs::remove_file(src);
 
-        Ok(())
+        Ok(final_published)
     }
 
     /// Generates a collision-safe unique filename, e.g. `filename (1).ext`.

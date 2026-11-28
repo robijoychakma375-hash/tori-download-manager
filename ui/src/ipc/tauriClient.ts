@@ -22,6 +22,7 @@ import type {
   RuntimeExecutionAssessment,
   StartDiscoveryV2Request,
   SubmitDirectDownloadV2Request,
+  SubmitPlannedDownloadV2Request,
   ToolCapabilitiesSnapshot,
   ValidatedDownloadInput,
   ValidatedSelectionPlan,
@@ -139,6 +140,7 @@ export interface DownloadV2IpcClient {
     request: FormatSelectionRequest
   ): Promise<FormatPlanWithCapability>;
   submitDirectDownloadV2(request: SubmitDirectDownloadV2Request): Promise<DownloadJob>;
+  submitPlannedDownloadV2(request: SubmitPlannedDownloadV2Request): Promise<DownloadJob>;
   fetchSafeThumbnailV2(url: string): Promise<string | null>;
   getDefaultDownloadDir(): Promise<string>;
   pickDestinationDirectory(defaultPath?: string): Promise<string | null>;
@@ -236,6 +238,14 @@ export const tauriDownloadV2Client: DownloadV2IpcClient = {
       invoke<DownloadJob>('submit_direct_download_v2', { request }),
       DEFAULT_IPC_TIMEOUT_MS,
       'Download submission'
+    );
+  },
+
+  async submitPlannedDownloadV2(request: SubmitPlannedDownloadV2Request): Promise<DownloadJob> {
+    return withTimeout(
+      invoke<DownloadJob>('submit_planned_download_v2', { request }),
+      DEFAULT_IPC_TIMEOUT_MS,
+      'Planned download submission'
     );
   },
 

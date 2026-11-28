@@ -1199,6 +1199,30 @@ export function createSyntheticV2IpcClient(config?: {
       };
     },
 
+    async submitPlannedDownloadV2(request): Promise<DownloadJob> {
+      return {
+        id: 'job-synth-planned-1',
+        url: request.plan.source.canonical_url,
+        resolved_url: request.plan.source.canonical_url,
+        filename: request.filename || request.plan.output_plan.final_filename,
+        target_path: `${request.destination || 'C:\\Downloads'}\\${request.filename || request.plan.output_plan.final_filename}`,
+        temp_path: `${request.destination || 'C:\\Downloads'}\\job-synth-planned-1.tdm-part`,
+        total_bytes: 1_200_000_000,
+        downloaded_bytes: 0,
+        state: request.scheduled_at ? 'scheduled' : request.start_immediately ? 'downloading' : 'queued',
+        job_type: 'managed_media',
+        etag: null,
+        last_modified: null,
+        is_resumable: true,
+        chunk_count: request.max_connections ?? 8,
+        priority: (request.priority as 'high' | 'normal' | 'low') ?? 'normal',
+        error_message: null,
+        created_at: '2026-11-28T10:00:00Z',
+        updated_at: '2026-11-28T10:00:00Z',
+        scheduled_at: request.scheduled_at ?? null,
+      };
+    },
+
     async fetchSafeThumbnailV2(url: string): Promise<string | null> {
       return url.startsWith('data:image/') ? url : SYNTHETIC_PNG_THUMB_DATA_URI;
     },

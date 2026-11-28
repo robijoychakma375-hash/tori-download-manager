@@ -324,6 +324,12 @@ fn validate_draft(draft: &TaskPlanDraft) -> Result<(), V2Error> {
     if let Some(ref aid) = draft.format_selection.audio_format_id {
         validate_stable_format_id(aid)?;
     }
+    if let Some(ref v_url) = draft.format_selection.video_stream_url {
+        validate_url_without_persisted_credentials(v_url, "video_stream_url")?;
+    }
+    if let Some(ref a_url) = draft.format_selection.audio_stream_url {
+        validate_url_without_persisted_credentials(a_url, "audio_stream_url")?;
+    }
     if draft.transfer_strategy == TransferStrategy::YtDlpManaged
         && draft.format_selection.video_format_id.is_none()
         && draft.format_selection.audio_format_id.is_none()

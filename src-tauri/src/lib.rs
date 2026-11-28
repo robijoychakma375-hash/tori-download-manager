@@ -526,6 +526,7 @@ pub fn run() {
             evaluate_execution_capability_v2,
             plan_and_assess_v2,
             submit_direct_download_v2,
+            submit_planned_download_v2,
             fetch_safe_thumbnail_v2,
         ])
         .build(tauri::generate_context!())

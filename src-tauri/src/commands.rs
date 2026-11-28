@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tdm_core::{ChunkRecord, DownloadCompletionOptions, DownloadJob, DownloadStatusDetails};
 
@@ -2004,6 +2005,156 @@ pub async fn submit_direct_download_v2(
             clean_filename.as_deref(),
             prio,
             request.max_connections,
+            parsed_sched,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if job.state != tdm_core::JobState::Scheduled {
+        if request.start_immediately {
+            state
+                .manager
+                .start_download(&job.id)
+                .map_err(|e| e.to_string())?;
+        } else if job.state != tdm_core::JobState::Paused {
+            let _ = state.manager.pause_download(&job.id);
+        }
+    }
+
+    Ok(job)
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SubmitPlannedDownloadV2Request {
+    pub plan: tdm_core::v2::TaskPlan,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub max_connections: Option<usize>,
+    #[serde(default)]
+    pub start_immediately: bool,
+    #[serde(default)]
+    pub scheduled_at: Option<String>,
+    #[serde(default)]
+    pub video_stream_url: Option<String>,
+    #[serde(default)]
+    pub audio_stream_url: Option<String>,
+}
+
+/// Secure, authoritative V2 planned media submission command (Gate 38.6A).
+/// Re-validates canonical URL, destination safety, filename confinement, and runtime capabilities
+/// on the Rust backend without trusting frontend validation flags.
+#[tauri::command]
+pub async fn submit_planned_download_v2(
+    mut request: SubmitPlannedDownloadV2Request,
+    state: State<'_, AppState>,
+) -> Result<DownloadJob, String> {
+    let policy = tdm_core::v2::UrlSecurityPolicy::from_env();
+
+    // 1. Authoritative URL validation
+    let _validated = tdm_core::v2::DownloadInputController::validate_and_classify(
+        &request.plan.source().canonical_url,
+        policy,
+    )
+    .map_err(|e| e.to_string())?;
+
+    // 2. Validate destination path if provided
+    if let Some(ref d) = request.destination {
+        tdm_core::DownloadManager::validate_destination_path(d).map_err(|e| e.to_string())?;
+    }
+
+    // 3. Validate safe output filename if provided
+    let clean_filename = match request
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => {
+            tdm_core::v2::validate_safe_output_filename(name).map_err(|e| e.to_string())?;
+            Some(name.to_string())
+        }
+        None => None,
+    };
+
+    // 4. Server-side validation of runtime capability:
+    // Verify required external tools are available and trusted
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::verified_bundled_defaults();
+    let missing_tools: Vec<tdm_core::v2::ExternalToolRequirement> = request
+        .plan
+        .required_tools()
+        .iter()
+        .copied()
+        .filter(|req| !tools.is_tool_trusted_and_available(*req))
+        .collect();
+    if !missing_tools.is_empty() {
+        let names: Vec<&str> = missing_tools
+            .iter()
+            .map(|t| match t {
+                tdm_core::v2::ExternalToolRequirement::YtDlp => "yt-dlp",
+                tdm_core::v2::ExternalToolRequirement::Ffmpeg => "FFmpeg",
+                tdm_core::v2::ExternalToolRequirement::Ffprobe => "FFprobe",
+            })
+            .collect();
+        return Err(format!(
+            "Planned download requires tools that are not trusted/available: {}",
+            names.join(", ")
+        ));
+    }
+
+    // 5. Priority and scheduling
+    let prio = match request.priority.as_deref() {
+        Some("high") => tdm_core::Priority::High,
+        Some("low") => tdm_core::Priority::Low,
+        _ => tdm_core::Priority::Normal,
+    };
+
+    let parsed_sched = match request
+        .scheduled_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let dt = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| "Invalid scheduled_at timestamp (expected RFC 3339)".to_string())?
+                .with_timezone(&chrono::Utc);
+            if dt <= chrono::Utc::now() {
+                return Err("Scheduled time must be in the future.".to_string());
+            }
+            Some(dt)
+        }
+        None => None,
+    };
+
+    // 6. Bind explicit stream URLs into format_selection if supplied
+    if request.video_stream_url.is_some() || request.audio_stream_url.is_some() {
+        let mut draft = tdm_core::v2::TaskPlanDraft::from(request.plan.clone());
+        if let Some(v_url) = request.video_stream_url {
+            draft.format_selection.video_stream_url = Some(v_url);
+        }
+        if let Some(a_url) = request.audio_stream_url {
+            draft.format_selection.audio_stream_url = Some(a_url);
+        }
+        if let Ok(updated_plan) = tdm_core::v2::TaskPlan::try_new(draft) {
+            request.plan = updated_plan;
+        }
+    }
+
+    let max_conns_u8 = request.max_connections.map(|c| (c as u8).clamp(1, 32));
+
+    let job = state
+        .manager
+        .create_download_v2_planned(
+            request.plan,
+            request.destination.as_deref(),
+            clean_filename.as_deref(),
+            prio,
+            max_conns_u8,
             parsed_sched,
         )
         .await

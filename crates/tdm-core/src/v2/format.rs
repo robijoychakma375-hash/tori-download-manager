@@ -108,6 +108,10 @@ pub struct FormatSelection {
     pub video_codec: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_stream_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_stream_url: Option<String>,
     pub container: OutputContainer,
     pub requires_mux: bool,
     pub requires_transcode: bool,

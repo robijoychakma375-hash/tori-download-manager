@@ -359,6 +359,8 @@ fn db_03_additive_migration_and_verified_snapshot() {
             audio_format_id: None,
             video_codec: None,
             audio_codec: None,
+            video_stream_url: None,
+            audio_stream_url: None,
             container: OutputContainer::Mp4,
             requires_mux: false,
             requires_transcode: false,

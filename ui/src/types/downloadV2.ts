@@ -608,6 +608,8 @@ export interface FormatSelection {
   audio_format_id?: string | null;
   video_codec?: string | null;
   audio_codec?: string | null;
+  video_stream_url?: string | null;
+  audio_stream_url?: string | null;
   container: OutputContainer;
   requires_mux: boolean;
   requires_transcode: boolean;
@@ -815,6 +817,18 @@ export interface SubmitDirectDownloadV2Request {
   max_connections?: number | null;
   start_immediately: boolean;
   scheduled_at?: string | null;
+}
+
+export interface SubmitPlannedDownloadV2Request {
+  plan: TaskPlan;
+  destination?: string | null;
+  filename?: string | null;
+  priority?: 'high' | 'normal' | 'low';
+  max_connections?: number | null;
+  start_immediately: boolean;
+  scheduled_at?: string | null;
+  video_stream_url?: string | null;
+  audio_stream_url?: string | null;
 }
 
 export function formatOutputContainerExtension(container: OutputContainer): string {

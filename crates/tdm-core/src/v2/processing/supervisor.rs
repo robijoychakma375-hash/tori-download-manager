@@ -202,11 +202,23 @@ impl ProcessSupervisor {
             cmd.creation_flags(0x08000000);
         }
 
-        let child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.spawn().map_err(|e| {
             V2Error::ProcessingError(format!("Failed to spawn supervised process: {}", e))
         })?;
 
-        self.job_object.assign_child(&child)?;
+        // Architectural Note on Win32 Process Containment:
+        // Win32 supports atomic job assignment before execution only via `STARTUPINFOEXW` with
+        // `PROC_THREAD_ATTRIBUTE_JOB_LIST`, which is not exposed by Rust's std::process or Tokio.
+        // To provide the strongest fail-closed containment:
+        // 1. `cmd.kill_on_drop(true)` ensures Tokio kills the process if dropped.
+        // 2. `CREATE_NO_WINDOW` isolates execution.
+        // 3. Immediately assign the handle to the Job Object.
+        // 4. If assignment fails, explicitly terminate the child before returning the error.
+        if let Err(e) = self.job_object.assign_child(&child) {
+            let _ = child.start_kill();
+            return Err(e);
+        }
+
         Ok(child)
     }
 
