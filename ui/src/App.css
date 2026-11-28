@@ -952,6 +952,17 @@ label.cb {
   background: linear-gradient(90deg, #22b45a, #4ade80);
 }
 
+.pb i.ind b {
+  width: 40% !important;
+  animation: pb-indeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes pb-indeterminate {
+  0% { left: 0%; }
+  50% { left: 60%; }
+  100% { left: 0%; }
+}
+
 .pb span {
   width: 36px;
   text-align: right;
@@ -970,6 +981,17 @@ label.cb {
 
 .tr.sel .pb i.dn b {
   background: linear-gradient(90deg, #22b45a, #4ade80);
+}
+
+.pb i.ind b {
+  width: 40% !important;
+  animation: pb-indeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes pb-indeterminate {
+  0% { left: 0%; }
+  50% { left: 60%; }
+  100% { left: 0%; }
 }
 
 .tr.sel .pb i.pz b {

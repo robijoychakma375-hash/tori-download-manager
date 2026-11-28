@@ -1554,38 +1554,51 @@ async fn handle_events(
 
     let mut rx = state.manager.event_bus().subscribe();
     let stream = async_stream::stream! {
-        while let Ok(event) = rx.recv().await {
-            match event {
-                tdm_core::DownloadEvent::Progress(p) => {
-                    if let Ok(data) = serde_json::to_string(&p) {
-                        yield Ok(Event::default().event("progress").data(data));
+        loop {
+            match rx.recv().await {
+                Ok(event) => match event {
+                    tdm_core::DownloadEvent::Progress(p) => {
+                        if let Ok(data) = serde_json::to_string(&p) {
+                            yield Ok(Event::default().event("progress").data(data));
+                        }
                     }
+                    tdm_core::DownloadEvent::V2Progress(p) => {
+                        if let Ok(data) = serde_json::to_string(&p) {
+                            yield Ok(Event::default().event("v2_progress").data(data));
+                        }
+                    }
+                    tdm_core::DownloadEvent::StateChanged { id, state: s, error } => {
+                        let payload = serde_json::json!({
+                            "id": id,
+                            "state": format!("{:?}", s).to_lowercase(),
+                            "error": error
+                        });
+                        yield Ok(Event::default().event("state_changed").data(payload.to_string()));
+                    }
+                    tdm_core::DownloadEvent::ShowWindow => {
+                        yield Ok(Event::default().event("show_window").data("{}"));
+                    }
+                    tdm_core::DownloadEvent::HideWindow => {
+                        yield Ok(Event::default().event("hide_window").data("{}"));
+                    }
+                    tdm_core::DownloadEvent::OpenProgressWindow { id } => {
+                        let payload = serde_json::json!({ "id": id });
+                        yield Ok(Event::default().event("open_progress").data(payload.to_string()));
+                    }
+                    tdm_core::DownloadEvent::Deleted { id } => {
+                        let payload = serde_json::json!({ "id": id });
+                        yield Ok(Event::default().event("deleted").data(payload.to_string()));
+                    }
+                    tdm_core::DownloadEvent::OpenPlaylistModal { url } => {
+                        let payload = serde_json::json!({ "url": url });
+                        yield Ok(Event::default().event("open_playlist").data(payload.to_string()));
+                    }
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    yield Ok(Event::default().event("resync_required").data("{}"));
                 }
-                tdm_core::DownloadEvent::StateChanged { id, state: s, error } => {
-                    let payload = serde_json::json!({
-                        "id": id,
-                        "state": format!("{:?}", s).to_lowercase(),
-                        "error": error
-                    });
-                    yield Ok(Event::default().event("state_changed").data(payload.to_string()));
-                }
-                tdm_core::DownloadEvent::ShowWindow => {
-                    yield Ok(Event::default().event("show_window").data("{}"));
-                }
-                tdm_core::DownloadEvent::HideWindow => {
-                    yield Ok(Event::default().event("hide_window").data("{}"));
-                }
-                tdm_core::DownloadEvent::OpenProgressWindow { id } => {
-                    let payload = serde_json::json!({ "id": id });
-                    yield Ok(Event::default().event("open_progress").data(payload.to_string()));
-                }
-                tdm_core::DownloadEvent::Deleted { id } => {
-                    let payload = serde_json::json!({ "id": id });
-                    yield Ok(Event::default().event("deleted").data(payload.to_string()));
-                }
-                tdm_core::DownloadEvent::OpenPlaylistModal { url } => {
-                    let payload = serde_json::json!({ "url": url });
-                    yield Ok(Event::default().event("open_playlist").data(payload.to_string()));
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    break;
                 }
             }
         }

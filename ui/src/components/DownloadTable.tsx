@@ -73,14 +73,20 @@ const TableRow = React.memo<TableRowProps>(
       job.state === 'cancelled' ||
       isScheduled;
     const isDownloading = job.state === 'downloading';
+    const isVerifying = job.state === 'verifying';
     const hasKnownTotal = total > 0;
     const isFinishing = isDownloading && hasKnownTotal && downloaded >= total;
+    const isIndeterminate =
+      (!hasKnownTotal && (isDownloading || isVerifying)) ||
+      (isVerifying && job.overall_percent == null);
 
     const percent = isComplete
       ? 100
-      : hasKnownTotal
-        ? Math.min(100, Math.max(0, (downloaded / total) * 100))
-        : 0;
+      : job.overall_percent != null
+        ? Math.min(99.9, Math.max(0, job.overall_percent))
+        : hasKnownTotal
+          ? Math.min(99.9, Math.max(0, (downloaded / total) * 100))
+          : 0;
 
     return (
       <div
@@ -111,24 +117,34 @@ const TableRow = React.memo<TableRowProps>(
             onSelect(e, job.id);
             onOpenProgress(job);
           }}
-          title="Click to inspect transfer progress"
+          title={job.stage_label || 'Click to inspect transfer progress'}
         >
-          <i className={isPaused ? 'pz' : isComplete ? 'dn' : ''}>
-            <b style={{ width: `${percent}%` }} />
+          <i className={isPaused ? 'pz' : isComplete ? 'dn' : isIndeterminate ? 'ind' : ''}>
+            <b style={isIndeterminate ? undefined : { width: `${percent}%` }} />
           </i>
-          <span>{isComplete ? '100%' : isFinishing ? 'Finishing…' : `${Math.floor(percent)}%`}</span>
+          <span>
+            {isComplete
+              ? '100%'
+              : isIndeterminate
+                ? (job.stage_label || 'Working…')
+                : isFinishing
+                  ? 'Finishing…'
+                  : `${Math.floor(percent)}%`}
+          </span>
         </span>
 
-        <span className="mut">
+        <span className="mut" title={job.stage_label || stateLabel(job.state)}>
           {isComplete
             ? ''
-            : isFinishing
-              ? 'Finishing…'
-              : isDownloading
-                ? fmtT(job.eta_seconds)
-                : isScheduled
-                  ? `⏰ ${formatScheduledTime(job.scheduled_at)}`
-                  : stateLabel(job.state)}
+            : job.stage_label && job.stage_label !== 'Downloading'
+              ? job.stage_label
+              : isFinishing
+                ? 'Finishing…'
+                : isDownloading
+                  ? fmtT(job.eta_seconds)
+                  : isScheduled
+                    ? `⏰ ${formatScheduledTime(job.scheduled_at)}`
+                    : stateLabel(job.state)}
         </span>
 
         <span className="mut">

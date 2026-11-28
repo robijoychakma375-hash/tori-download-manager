@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::v2::error::{FailureInfo, V2Error};
@@ -6,9 +8,14 @@ use crate::v2::state::{RunId, StageStatus, TaskStage};
 pub const PROGRESS_EVENT_V2_VERSION: u8 = 2;
 /// Minimum smoothed throughput (1 KiB/s) required before computing a finite ETA.
 pub const MIN_ETA_THROUGHPUT_BPS: u64 = 1024;
+/// Default EWMA smoothing factor alpha (0.30 weight on latest sample).
+pub const DEFAULT_EWMA_ALPHA: f64 = 0.30;
+/// Default stall timeout: after 10s of zero byte advancement, speed decays.
+pub const DEFAULT_STALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Minimum interval between speed measurement updates (250 ms).
+pub const MIN_SPEED_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Typed Download System V2 progress event contract (Gate 38.0 §11 / Gate 38.1 Phase 9).
-/// Note: Full lag-safe `ProgressAggregator` and UI resync wiring belong to Gate 38.7.
+/// Typed Download System V2 progress event contract (Gate 38.0 §11 / Gate 38.1 Phase 9 / Gate 38.7).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskProgressEventV2 {
     pub event_version: u8,
@@ -78,7 +85,7 @@ impl TaskProgressEventV2 {
         Some((raw as f32).clamp(0.0, 99.9))
     }
 
-    /// Validates all Gate 38.1 Phase 9 progress invariants on a standalone event.
+    /// Validates all Gate 38.1 / Gate 38.7 progress invariants on a standalone event.
     pub fn validate(&self) -> Result<(), V2Error> {
         if self.event_version != PROGRESS_EVENT_V2_VERSION {
             return Err(V2Error::ProgressInvariant(format!(
@@ -157,6 +164,403 @@ impl TaskProgressEventV2 {
             }
         }
         Ok(())
+    }
+}
+
+/// Authoritative snapshot representation of a task's full state for frontend resynchronization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskSnapshotV2 {
+    pub task_id: String,
+    pub filename: String,
+    pub stage: TaskStage,
+    pub stage_label: String,
+    pub run_id: u64,
+    pub seq: u64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    pub eta_seconds: Option<u64>,
+    pub is_resumable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processing_percent: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overall_percent: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Robust progress aggregator computing EWMA speed, accurate ETA, stall detection,
+/// and monotonic sequence-numbered progress events.
+#[derive(Debug)]
+pub struct ProgressAggregator {
+    task_id: String,
+    run_id: RunId,
+    seq: u64,
+    stage: TaskStage,
+    stage_status: StageStatus,
+    stage_label: String,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    instantaneous_bps: u64,
+    smoothed_bps: u64,
+    eta_seconds: Option<u64>,
+    completed_units: Option<u32>,
+    total_units: Option<u32>,
+    retry_count: u32,
+    max_retries: u32,
+    processing_percent: Option<f32>,
+    overall_percent: Option<f32>,
+    error: Option<FailureInfo>,
+
+    last_sample_instant: Option<Instant>,
+    last_sample_bytes: u64,
+    last_progress_instant: Option<Instant>,
+    alpha: f64,
+    stall_timeout: Duration,
+}
+
+impl ProgressAggregator {
+    /// Creates a new progress aggregator with default EWMA configuration.
+    pub fn new(task_id: impl Into<String>, run_id: RunId, total_bytes: Option<u64>) -> Self {
+        Self::with_config(
+            task_id,
+            run_id,
+            total_bytes,
+            DEFAULT_EWMA_ALPHA,
+            DEFAULT_STALL_TIMEOUT,
+        )
+    }
+
+    /// Creates a new progress aggregator with explicit smoothing parameters.
+    pub fn with_config(
+        task_id: impl Into<String>,
+        run_id: RunId,
+        total_bytes: Option<u64>,
+        alpha: f64,
+        stall_timeout: Duration,
+    ) -> Self {
+        let stage = TaskStage::Downloading;
+        Self {
+            task_id: task_id.into(),
+            run_id,
+            seq: 0,
+            stage,
+            stage_status: StageStatus::Active,
+            stage_label: stage.default_label().to_string(),
+            downloaded_bytes: 0,
+            total_bytes,
+            instantaneous_bps: 0,
+            smoothed_bps: 0,
+            eta_seconds: None,
+            completed_units: None,
+            total_units: None,
+            retry_count: 0,
+            max_retries: 0,
+            processing_percent: None,
+            overall_percent: None,
+            error: None,
+
+            last_sample_instant: None,
+            last_sample_bytes: 0,
+            last_progress_instant: None,
+            alpha: alpha.clamp(0.01, 1.0),
+            stall_timeout,
+        }
+    }
+
+    pub fn task_id(&self) -> &str {
+        &self.task_id
+    }
+
+    pub fn run_id(&self) -> RunId {
+        self.run_id
+    }
+
+    pub fn current_seq(&self) -> u64 {
+        self.seq
+    }
+
+    pub fn stage(&self) -> TaskStage {
+        self.stage
+    }
+
+    pub fn downloaded_bytes(&self) -> u64 {
+        self.downloaded_bytes
+    }
+
+    pub fn total_bytes(&self) -> Option<u64> {
+        self.total_bytes
+    }
+
+    pub fn smoothed_bps(&self) -> u64 {
+        self.smoothed_bps
+    }
+
+    pub fn eta_seconds(&self) -> Option<u64> {
+        self.eta_seconds
+    }
+
+    /// Updates transfer progress using committed bytes.
+    /// Calculates EWMA speed, handles stalled downloads, and suppresses inflated speed spikes.
+    pub fn update_transfer_bytes(&mut self, committed_bytes: u64, now: Instant) {
+        if self.stage.is_terminal() || self.stage == TaskStage::Paused {
+            return;
+        }
+
+        self.downloaded_bytes = committed_bytes;
+
+        match self.last_sample_instant {
+            None => {
+                self.last_sample_instant = Some(now);
+                self.last_sample_bytes = committed_bytes;
+                self.last_progress_instant = Some(now);
+                self.instantaneous_bps = 0;
+                self.smoothed_bps = 0;
+            }
+            Some(last_instant) => {
+                let elapsed = now.saturating_duration_since(last_instant);
+
+                if committed_bytes > self.last_sample_bytes {
+                    self.last_progress_instant = Some(now);
+                    self.stage_status = StageStatus::Active;
+                }
+
+                if elapsed >= MIN_SPEED_SAMPLE_INTERVAL {
+                    let delta_bytes = committed_bytes.saturating_sub(self.last_sample_bytes);
+                    let elapsed_secs = elapsed.as_secs_f64();
+                    let raw_rate = if elapsed_secs > 0.0 {
+                        (delta_bytes as f64 / elapsed_secs) as u64
+                    } else {
+                        0
+                    };
+
+                    self.instantaneous_bps = raw_rate;
+                    if self.smoothed_bps == 0 {
+                        self.smoothed_bps = raw_rate;
+                    } else {
+                        let smoothed = (self.alpha * raw_rate as f64)
+                            + ((1.0 - self.alpha) * self.smoothed_bps as f64);
+                        self.smoothed_bps = smoothed.round() as u64;
+                    }
+
+                    self.last_sample_instant = Some(now);
+                    self.last_sample_bytes = committed_bytes;
+                }
+
+                // Check stall condition: if no byte progress occurred within stall_timeout
+                if let Some(last_prog) = self.last_progress_instant {
+                    if now.saturating_duration_since(last_prog) >= self.stall_timeout {
+                        self.stage_status = StageStatus::Stalled;
+                        self.instantaneous_bps = 0;
+                        // Exponential decay of smoothed speed towards 0
+                        self.smoothed_bps = (self.smoothed_bps as f64 * 0.70).floor() as u64;
+                    }
+                }
+            }
+        }
+
+        self.eta_seconds = TaskProgressEventV2::compute_safe_eta(
+            self.downloaded_bytes,
+            self.total_bytes,
+            self.smoothed_bps,
+        );
+        self.overall_percent = TaskProgressEventV2::compute_safe_overall_percent(
+            self.stage,
+            self.downloaded_bytes,
+            self.total_bytes,
+        );
+    }
+
+    /// Sets explicit units for segmented transfer (e.g. HLS/DASH segments).
+    pub fn update_segmented_units(&mut self, completed: u32, total: Option<u32>) {
+        self.completed_units = Some(completed);
+        self.total_units = total;
+    }
+
+    /// Updates media processing stage progress from FFmpeg metrics.
+    pub fn update_processing(&mut self, percent: f32, label: Option<&str>) {
+        if self.stage.is_terminal() {
+            return;
+        }
+        self.stage = TaskStage::Processing;
+        self.stage_status = StageStatus::Active;
+        self.stage_label = label
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| TaskStage::Processing.default_label().to_string());
+        self.processing_percent = Some(percent.clamp(0.0, 99.9));
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+        self.overall_percent = TaskProgressEventV2::compute_safe_overall_percent(
+            self.stage,
+            self.downloaded_bytes,
+            self.total_bytes,
+        );
+    }
+
+    /// Transitions to output verification stage.
+    pub fn update_verifying(&mut self) {
+        if self.stage.is_terminal() {
+            return;
+        }
+        self.stage = TaskStage::Verifying;
+        self.stage_status = StageStatus::Active;
+        self.stage_label = TaskStage::Verifying.default_label().to_string();
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+    }
+
+    /// Transitions to atomic finalization stage.
+    pub fn update_finalizing(&mut self) {
+        if self.stage.is_terminal() {
+            return;
+        }
+        self.stage = TaskStage::Finalizing;
+        self.stage_status = StageStatus::Active;
+        self.stage_label = TaskStage::Finalizing.default_label().to_string();
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+    }
+
+    /// Transitions task to Paused state, zeroing active speed and resetting measurement window.
+    pub fn record_pause(&mut self) {
+        self.stage = TaskStage::Paused;
+        self.stage_status = StageStatus::Waiting;
+        self.stage_label = TaskStage::Paused.default_label().to_string();
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+        self.last_sample_instant = None;
+    }
+
+    /// Resumes task under a new run generation, resetting speed history to avoid artificial spikes.
+    pub fn record_resume(&mut self, new_run_id: RunId, now: Instant) {
+        self.run_id = new_run_id;
+        self.stage = TaskStage::Downloading;
+        self.stage_status = StageStatus::Active;
+        self.stage_label = TaskStage::Downloading.default_label().to_string();
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+        self.last_sample_instant = Some(now);
+        self.last_sample_bytes = self.downloaded_bytes;
+        self.last_progress_instant = Some(now);
+        self.overall_percent = TaskProgressEventV2::compute_safe_overall_percent(
+            self.stage,
+            self.downloaded_bytes,
+            self.total_bytes,
+        );
+    }
+
+    /// Records retry wait status with attempt counter and error details.
+    pub fn record_retry(&mut self, attempt: u32, max_retries: u32, err: Option<FailureInfo>) {
+        self.stage = TaskStage::RetryWait;
+        self.stage_status = StageStatus::Waiting;
+        self.stage_label = TaskStage::RetryWait.default_label().to_string();
+        self.retry_count = attempt;
+        self.max_retries = max_retries;
+        self.error = err;
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+        self.last_sample_instant = None;
+    }
+
+    /// Records terminal completion: guarantees overall_percent = Some(100.0) and stage = Completed.
+    pub fn record_completed(&mut self) {
+        self.stage = TaskStage::Completed;
+        self.stage_status = StageStatus::Succeeding;
+        self.stage_label = TaskStage::Completed.default_label().to_string();
+        self.overall_percent = Some(100.0);
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+        self.last_sample_instant = None;
+    }
+
+    /// Records terminal failure: preserves committed bytes, sets error diagnostics.
+    pub fn record_failed(&mut self, failure: FailureInfo) {
+        self.stage = TaskStage::Failed;
+        self.stage_status = StageStatus::Failing;
+        self.stage_label = TaskStage::Failed.default_label().to_string();
+        self.error = Some(failure);
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+        self.last_sample_instant = None;
+    }
+
+    /// Records terminal cancellation.
+    pub fn record_canceled(&mut self) {
+        self.stage = TaskStage::Canceled;
+        self.stage_status = StageStatus::Waiting;
+        self.stage_label = TaskStage::Canceled.default_label().to_string();
+        self.instantaneous_bps = 0;
+        self.smoothed_bps = 0;
+        self.eta_seconds = None;
+        self.last_sample_instant = None;
+    }
+
+    /// Generates a strictly monotonic, validated `TaskProgressEventV2`.
+    pub fn generate_event(&mut self) -> TaskProgressEventV2 {
+        self.seq = self.seq.saturating_add(1);
+        let timestamp_ms = Utc::now().timestamp_millis() as u64;
+
+        let event = TaskProgressEventV2 {
+            event_version: PROGRESS_EVENT_V2_VERSION,
+            task_id: self.task_id.clone(),
+            run_id: self.run_id,
+            seq: self.seq,
+            stage: self.stage,
+            stage_status: self.stage_status,
+            stage_label: self.stage_label.clone(),
+            timestamp_ms,
+            downloaded_bytes: self.downloaded_bytes,
+            total_bytes: self.total_bytes,
+            instantaneous_bps: self.instantaneous_bps,
+            smoothed_bps: self.smoothed_bps,
+            eta_seconds: self.eta_seconds,
+            completed_units: self.completed_units,
+            total_units: self.total_units,
+            retry_count: self.retry_count,
+            max_retries: self.max_retries,
+            processing_percent: self.processing_percent,
+            overall_percent: self.overall_percent,
+            error: self.error.clone(),
+        };
+
+        if let Err(e) = event.validate() {
+            panic!("ProgressAggregator produced invalid TaskProgressEventV2: {}", e);
+        }
+
+        event
+    }
+
+    /// Materializes an authoritative snapshot for resynchronization.
+    pub fn snapshot(&self, filename: String, is_resumable: bool) -> TaskSnapshotV2 {
+        let now = Utc::now().to_rfc3339();
+        TaskSnapshotV2 {
+            task_id: self.task_id.clone(),
+            filename,
+            stage: self.stage,
+            stage_label: self.stage_label.clone(),
+            run_id: self.run_id.value(),
+            seq: self.seq,
+            downloaded_bytes: self.downloaded_bytes,
+            total_bytes: self.total_bytes,
+            speed_bps: self.smoothed_bps,
+            eta_seconds: self.eta_seconds,
+            is_resumable,
+            processing_percent: self.processing_percent,
+            overall_percent: self.overall_percent,
+            error_message: self.error.as_ref().map(|e| e.user_message.clone()),
+            created_at: now.clone(),
+            updated_at: now,
+        }
     }
 }
 

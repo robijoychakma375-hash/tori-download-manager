@@ -2510,6 +2510,10 @@ impl DownloadManager {
         self.db.list_jobs()
     }
 
+    pub fn get_tasks_snapshot_v2(&self) -> Result<Vec<crate::v2::progress::TaskSnapshotV2>> {
+        self.db.get_task_snapshots_v2()
+    }
+
     pub fn get_download(&self, id: &str) -> Result<Option<DownloadJob>> {
         self.db.get_job(id)
     }
@@ -2578,6 +2582,15 @@ impl DownloadManager {
 
                 let id_for_prog = download_id.clone();
                 let event_bus_prog = event_bus.clone();
+                let expected_bytes = plan.format_selection().expected_size.exact_bytes();
+                let aggregator = std::sync::Arc::new(std::sync::Mutex::new(
+                    crate::v2::progress::ProgressAggregator::new(
+                        download_id.clone(),
+                        current_run,
+                        expected_bytes,
+                    ),
+                ));
+                let agg_for_cb = std::sync::Arc::clone(&aggregator);
 
                 let _ = coordinator
                     .execute_direct_transfer(
@@ -2589,23 +2602,39 @@ impl DownloadManager {
                         max_connections,
                         collision_policy,
                         move |downloaded, total| {
-                            event_bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
-                                crate::types::DownloadProgress {
+                            let (v2_evt, legacy_prog) = {
+                                let mut agg = agg_for_cb.lock().unwrap();
+                                agg.update_transfer_bytes(downloaded, std::time::Instant::now());
+                                let v2_evt = agg.generate_event();
+                                let legacy_prog = crate::types::DownloadProgress {
                                     id: id_for_prog.clone(),
                                     downloaded_bytes: downloaded,
                                     total_bytes: total,
-                                    speed_bps: 0,
-                                    eta_seconds: None,
+                                    speed_bps: v2_evt.smoothed_bps,
+                                    eta_seconds: v2_evt.eta_seconds,
                                     state: JobState::Downloading,
                                     error_message: None,
-                                },
-                            ));
+                                };
+                                (v2_evt, legacy_prog)
+                            };
+                            event_bus_prog.emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
+                            event_bus_prog.emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
                         },
                     )
                     .await
                     .map_err(|e| EngineError::Other(e.to_string()))?;
 
+                {
+                    let mut agg = aggregator.lock().unwrap();
+                    agg.record_completed();
+                    event_bus.emit(crate::engine::events::DownloadEvent::V2Progress(agg.generate_event()));
+                }
+
                 let _ = db.update_job_state(&download_id, JobState::Completed, None);
+                let _ = db.apply_task_v2_patch(&download_id, &crate::db::TaskV2PersistencePatch {
+                    v2_stage: Some(crate::v2::TaskStage::Completed),
+                    ..Default::default()
+                });
                 event_bus.emit(crate::engine::events::DownloadEvent::StateChanged {
                     id: download_id,
                     state: JobState::Completed,
@@ -2624,6 +2653,15 @@ impl DownloadManager {
                 let dest_target = plan.output_plan().final_path().clone();
                 let collision_policy = plan.output_plan().collision_policy;
                 let max_conns = (plan.max_connections() as usize).clamp(1, 32);
+
+                let expected_bytes = plan.format_selection().expected_size.exact_bytes();
+                let aggregator = std::sync::Arc::new(std::sync::Mutex::new(
+                    crate::v2::progress::ProgressAggregator::new(
+                        download_id.clone(),
+                        current_run,
+                        expected_bytes,
+                    ),
+                ));
 
                 let pipeline = crate::v2::processing::MediaProcessingPipeline::new(
                     ffmpeg_bin,
@@ -2649,6 +2687,7 @@ impl DownloadManager {
                     ));
                     let id_prog = download_id.clone();
                     let bus_prog = event_bus.clone();
+                    let agg_hls = std::sync::Arc::clone(&aggregator);
 
                     let _ = hls_coord
                         .download_segments(
@@ -2657,18 +2696,25 @@ impl DownloadManager {
                             &hls_staging_file,
                             &hls_checkpoint,
                             &cancel_token,
-                            move |downloaded, _completed, _total| {
-                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
-                                    crate::types::DownloadProgress {
+                            move |downloaded, completed, total| {
+                                let (v2_evt, legacy_prog) = {
+                                    let mut agg = agg_hls.lock().unwrap();
+                                    agg.update_transfer_bytes(downloaded, std::time::Instant::now());
+                                    agg.update_segmented_units(completed as u32, Some(total as u32));
+                                    let v2_evt = agg.generate_event();
+                                    let legacy_prog = crate::types::DownloadProgress {
                                         id: id_prog.clone(),
                                         downloaded_bytes: downloaded,
                                         total_bytes: Some(downloaded),
-                                        speed_bps: 0,
-                                        eta_seconds: None,
+                                        speed_bps: v2_evt.smoothed_bps,
+                                        eta_seconds: v2_evt.eta_seconds,
                                         state: JobState::Downloading,
                                         error_message: None,
-                                    },
-                                ));
+                                    };
+                                    (v2_evt, legacy_prog)
+                                };
+                                bus_prog.emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
+                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
                             },
                         )
                         .await
@@ -2737,8 +2783,31 @@ impl DownloadManager {
                     let v_cp = std::sync::Arc::new(tokio::sync::Mutex::new(
                         crate::v2::transfer::dash::DashTrackCheckpoint::default(),
                     ));
+                    let id_prog = download_id.clone();
+                    let bus_prog = event_bus.clone();
+                    let agg_dash = std::sync::Arc::clone(&aggregator);
+
                     let _ = dash_coord
-                        .download_track(&v_segs, &v_staging_file, &v_cp, &cancel_token, |_d, _c, _t| {})
+                        .download_track(&v_segs, &v_staging_file, &v_cp, &cancel_token, move |downloaded, completed, total| {
+                            let (v2_evt, legacy_prog) = {
+                                let mut agg = agg_dash.lock().unwrap();
+                                agg.update_transfer_bytes(downloaded, std::time::Instant::now());
+                                agg.update_segmented_units(completed as u32, Some(total as u32));
+                                let v2_evt = agg.generate_event();
+                                let legacy_prog = crate::types::DownloadProgress {
+                                    id: id_prog.clone(),
+                                    downloaded_bytes: downloaded,
+                                    total_bytes: Some(downloaded),
+                                    speed_bps: v2_evt.smoothed_bps,
+                                    eta_seconds: v2_evt.eta_seconds,
+                                    state: JobState::Downloading,
+                                    error_message: None,
+                                };
+                                (v2_evt, legacy_prog)
+                            };
+                            bus_prog.emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
+                            bus_prog.emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
+                        })
                         .await
                         .map_err(|e| EngineError::Other(e.to_string()))?;
 
@@ -2779,6 +2848,7 @@ impl DownloadManager {
                     let raw_part = staging_dir.join(format!("{}.audio.raw.part", download_id));
                     let id_prog = download_id.clone();
                     let bus_prog = event_bus.clone();
+                    let agg_audio = std::sync::Arc::clone(&aggregator);
 
                     let downloaded_src = coordinator
                         .execute_direct_transfer(
@@ -2790,17 +2860,23 @@ impl DownloadManager {
                             max_conns,
                             crate::v2::capabilities::CollisionPolicy::Overwrite,
                             move |downloaded, total| {
-                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
-                                    crate::types::DownloadProgress {
+                                let (v2_evt, legacy_prog) = {
+                                    let mut agg = agg_audio.lock().unwrap();
+                                    agg.update_transfer_bytes(downloaded, std::time::Instant::now());
+                                    let v2_evt = agg.generate_event();
+                                    let legacy_prog = crate::types::DownloadProgress {
                                         id: id_prog.clone(),
                                         downloaded_bytes: downloaded,
                                         total_bytes: total,
-                                        speed_bps: 0,
-                                        eta_seconds: None,
+                                        speed_bps: v2_evt.smoothed_bps,
+                                        eta_seconds: v2_evt.eta_seconds,
                                         state: JobState::Downloading,
                                         error_message: None,
-                                    },
-                                ));
+                                    };
+                                    (v2_evt, legacy_prog)
+                                };
+                                bus_prog.emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
+                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
                             },
                         )
                         .await
@@ -2844,6 +2920,13 @@ impl DownloadManager {
                     let v_part = staging_dir.join(format!("{}.video.raw.part", download_id));
                     let a_part = staging_dir.join(format!("{}.audio.raw.part", download_id));
 
+                    let id_prog = download_id.clone();
+                    let bus_prog = event_bus.clone();
+                    let agg_dual = std::sync::Arc::clone(&aggregator);
+                    let agg_v = std::sync::Arc::clone(&agg_dual);
+                    let id_v = id_prog.clone();
+                    let bus_v = bus_prog.clone();
+
                     let v_fut = coordinator.execute_direct_transfer(
                         &session,
                         v_url,
@@ -2852,7 +2935,25 @@ impl DownloadManager {
                         None,
                         max_conns,
                         crate::v2::capabilities::CollisionPolicy::Overwrite,
-                        |_d, _t| {},
+                        move |downloaded, total| {
+                            let (v2_evt, legacy_prog) = {
+                                let mut agg = agg_v.lock().unwrap();
+                                agg.update_transfer_bytes(downloaded, std::time::Instant::now());
+                                let v2_evt = agg.generate_event();
+                                let legacy_prog = crate::types::DownloadProgress {
+                                    id: id_v.clone(),
+                                    downloaded_bytes: downloaded,
+                                    total_bytes: total,
+                                    speed_bps: v2_evt.smoothed_bps,
+                                    eta_seconds: v2_evt.eta_seconds,
+                                    state: JobState::Downloading,
+                                    error_message: None,
+                                };
+                                (v2_evt, legacy_prog)
+                            };
+                            bus_v.emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
+                            bus_v.emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
+                        },
                     );
 
                     let a_fut = coordinator.execute_direct_transfer(
@@ -2888,6 +2989,7 @@ impl DownloadManager {
                     let raw_part = staging_dir.join(format!("{}.video.raw.part", download_id));
                     let id_prog = download_id.clone();
                     let bus_prog = event_bus.clone();
+                    let agg_prog = std::sync::Arc::clone(&aggregator);
 
                     let downloaded_src = coordinator
                         .execute_direct_transfer(
@@ -2899,17 +3001,23 @@ impl DownloadManager {
                             max_conns,
                             crate::v2::capabilities::CollisionPolicy::Overwrite,
                             move |downloaded, total| {
-                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
-                                    crate::types::DownloadProgress {
+                                let (v2_evt, legacy_prog) = {
+                                    let mut agg = agg_prog.lock().unwrap();
+                                    agg.update_transfer_bytes(downloaded, std::time::Instant::now());
+                                    let v2_evt = agg.generate_event();
+                                    let legacy_prog = crate::types::DownloadProgress {
                                         id: id_prog.clone(),
                                         downloaded_bytes: downloaded,
                                         total_bytes: total,
-                                        speed_bps: 0,
-                                        eta_seconds: None,
+                                        speed_bps: v2_evt.smoothed_bps,
+                                        eta_seconds: v2_evt.eta_seconds,
                                         state: JobState::Downloading,
                                         error_message: None,
-                                    },
-                                ));
+                                    };
+                                    (v2_evt, legacy_prog)
+                                };
+                                bus_prog.emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
+                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
                             },
                         )
                         .await
@@ -2926,6 +3034,15 @@ impl DownloadManager {
                     }
                 };
 
+                {
+                    let mut agg = aggregator.lock().unwrap();
+                    agg.update_processing(0.0, Some("Processing media"));
+                    event_bus.emit(crate::engine::events::DownloadEvent::V2Progress(agg.generate_event()));
+                }
+
+                let agg_pipeline = std::sync::Arc::clone(&aggregator);
+                let bus_pipeline = event_bus.clone();
+
                 let _ = pipeline
                     .execute(
                         &download_id,
@@ -2935,12 +3052,26 @@ impl DownloadManager {
                         collision_policy,
                         &cancel_token,
                         None,
-                        |_| {},
+                        move |_proc| {
+                            let mut agg = agg_pipeline.lock().unwrap();
+                            agg.update_processing(50.0, Some("Processing media"));
+                            bus_pipeline.emit(crate::engine::events::DownloadEvent::V2Progress(agg.generate_event()));
+                        },
                     )
                     .await
                     .map_err(|e| EngineError::Other(e.to_string()))?;
 
+                {
+                    let mut agg = aggregator.lock().unwrap();
+                    agg.record_completed();
+                    event_bus.emit(crate::engine::events::DownloadEvent::V2Progress(agg.generate_event()));
+                }
+
                 let _ = db.update_job_state(&download_id, JobState::Completed, None);
+                let _ = db.apply_task_v2_patch(&download_id, &crate::db::TaskV2PersistencePatch {
+                    v2_stage: Some(crate::v2::TaskStage::Completed),
+                    ..Default::default()
+                });
                 event_bus.emit(crate::engine::events::DownloadEvent::StateChanged {
                     id: download_id,
                     state: JobState::Completed,
@@ -3196,7 +3327,7 @@ impl DownloadManager {
                                 error_message: None,
                             }));
 
-                            if ticks % 8 == 0 && current_bytes > last_db_persisted {
+                            if ticks.is_multiple_of(8) && current_bytes > last_db_persisted {
                                 let _ = progress_db.update_downloaded_bytes(&progress_download_id, current_bytes);
                                 last_db_persisted = current_bytes;
                             }

@@ -1,3 +1,6 @@
+import type { TaskProgressEventV2, TaskStage } from './types/downloadV2';
+export type { TaskProgressEventV2, TaskSnapshotV2, TaskStage } from './types/downloadV2';
+
 export type JobState =
   | 'created'
   | 'probing'
@@ -37,6 +40,13 @@ export interface DownloadJob {
   // Transient UI metrics
   speed_bps?: number;
   eta_seconds?: number | null;
+  // V2 multi-stage & progress tracking
+  v2_stage?: TaskStage;
+  stage_label?: string;
+  seq?: number;
+  run_id?: number;
+  overall_percent?: number | null;
+  processing_percent?: number | null;
 }
 
 export interface ChunkRecord {
@@ -76,6 +86,7 @@ export interface DownloadCompletionOptions {
 
 export type DownloadEvent =
   | { type: 'Progress'; payload: DownloadProgress }
+  | { type: 'V2Progress'; payload: TaskProgressEventV2 }
   | { type: 'StateChanged'; payload: { id: string; state: JobState; error: string | null } }
   | { type: 'Deleted'; payload: { id: string } }
   | { type: 'ShowWindow' }

@@ -23,6 +23,7 @@ import type {
   StartDiscoveryV2Request,
   SubmitDirectDownloadV2Request,
   SubmitPlannedDownloadV2Request,
+  TaskSnapshotV2,
   ToolCapabilitiesSnapshot,
   ValidatedDownloadInput,
   ValidatedSelectionPlan,
@@ -145,6 +146,7 @@ export interface DownloadV2IpcClient {
   getDefaultDownloadDir(): Promise<string>;
   pickDestinationDirectory(defaultPath?: string): Promise<string | null>;
   rescheduleDownload(id: string, scheduledAt: string | null): Promise<void>;
+  getTasksSnapshotV2(): Promise<TaskSnapshotV2[]>;
 }
 
 /** Validates that a thumbnail URI is strictly a safe base64 raster data URI (no raw remote URLs or SVG). */
@@ -289,6 +291,14 @@ export const tauriDownloadV2Client: DownloadV2IpcClient = {
       invoke<void>('reschedule_download', { id, scheduledAt }),
       QUICK_IPC_TIMEOUT_MS,
       'Reschedule download'
+    );
+  },
+
+  async getTasksSnapshotV2(): Promise<TaskSnapshotV2[]> {
+    return withTimeout(
+      invoke<TaskSnapshotV2[]>('get_tasks_snapshot_v2'),
+      QUICK_IPC_TIMEOUT_MS,
+      'Task snapshot resync'
     );
   },
 };

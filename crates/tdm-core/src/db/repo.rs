@@ -668,6 +668,10 @@ impl Database {
             params![now],
         )?;
 
+        // 3. Gate 38.7 V2 startup crash reconciliation:
+        // Interrupted network stages -> PAUSED; interrupted processing/verifying/finalizing -> FAILED (never COMPLETED)
+        let _ = crate::v2::reconcile_v2_startup_states(&conn);
+
         Ok(())
     }
 
@@ -1369,6 +1373,74 @@ impl Database {
                 error_message: r.get(6)?,
             })
         })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_task_snapshots_v2(&self) -> Result<Vec<crate::v2::progress::TaskSnapshotV2>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                id, filename, state, v2_stage, run_id, progress_seq,
+                downloaded_bytes, total_bytes, is_resumable,
+                error_message, created_at, updated_at
+             FROM downloads
+             ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let task_id: String = row.get(0)?;
+            let filename: String = row.get(1)?;
+            let legacy_state_str: String = row.get(2)?;
+            let v2_stage_str: Option<String> = row.get(3)?;
+            let run_id_val: Option<i64> = row.get(4)?;
+            let progress_seq: Option<i64> = row.get(5)?;
+            let downloaded_bytes: i64 = row.get(6)?;
+            let total_bytes: Option<i64> = row.get(7)?;
+            let is_resumable: i32 = row.get(8)?;
+            let error_message: Option<String> = row.get(9)?;
+            let created_at: String = row.get(10)?;
+            let updated_at: String = row.get(11)?;
+
+            let stage = if let Some(s) = v2_stage_str {
+                s.parse::<crate::v2::state::TaskStage>().unwrap_or(crate::v2::state::TaskStage::Created)
+            } else {
+                let legacy_state = legacy_state_str
+                    .parse::<crate::types::JobState>()
+                    .unwrap_or(crate::types::JobState::Created);
+                crate::v2::state::TaskStage::from_legacy_job_state(legacy_state)
+            };
+
+            let total_u64 = total_bytes.map(|t| t as u64);
+            let down_u64 = downloaded_bytes.max(0) as u64;
+            let overall_pct = crate::v2::progress::TaskProgressEventV2::compute_safe_overall_percent(
+                stage,
+                down_u64,
+                total_u64,
+            );
+
+            Ok(crate::v2::progress::TaskSnapshotV2 {
+                task_id,
+                filename,
+                stage,
+                stage_label: stage.default_label().to_string(),
+                run_id: run_id_val.unwrap_or(1) as u64,
+                seq: progress_seq.unwrap_or(0) as u64,
+                downloaded_bytes: down_u64,
+                total_bytes: total_u64,
+                speed_bps: 0,
+                eta_seconds: None,
+                is_resumable: is_resumable != 0,
+                processing_percent: None,
+                overall_percent: overall_pct,
+                error_message,
+                created_at,
+                updated_at,
+            })
+        })?;
+
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);

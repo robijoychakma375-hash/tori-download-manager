@@ -21,6 +21,7 @@ pub mod security;
 pub mod selection;
 pub mod source;
 pub mod state;
+pub mod state_machine;
 pub mod streaming;
 pub mod task;
 pub mod transfer;
@@ -87,7 +88,8 @@ pub use processing::{
     DEFAULT_PROCESSING_TIMEOUT, MAX_STDERR_DIAGNOSTIC_BYTES, MAX_STDERR_DIAGNOSTIC_LINES,
 };
 pub use progress::{
-    ProgressStreamGuard, TaskProgressEventV2, MIN_ETA_THROUGHPUT_BPS, PROGRESS_EVENT_V2_VERSION,
+    ProgressAggregator, ProgressStreamGuard, TaskProgressEventV2, TaskSnapshotV2,
+    DEFAULT_EWMA_ALPHA, DEFAULT_STALL_TIMEOUT, MIN_ETA_THROUGHPUT_BPS, PROGRESS_EVENT_V2_VERSION,
 };
 pub use security::{
     build_secure_http_client, is_canonical_loopback_ip, is_restricted_hostname_v2,
@@ -105,6 +107,7 @@ pub use selection::{
 };
 pub use source::{SourceIdentity, SourceKind, UserIntent};
 pub use state::{RunId, StageStatus, TaskStage};
+pub use state_machine::reconcile_v2_startup_states;
 pub use streaming::{
     classify_ytdlp_live_status, inspect_dash_manifest, inspect_hls_manifest, validate_manifest_uri,
     DashManifestInspection, DashPresentationKind, DashSegmentationMode, HlsManifestInspection,

@@ -17,6 +17,7 @@ import type {
   ToolCapabilitiesSnapshot,
   ValidatedDownloadInput,
   ValidatedSelectionPlan,
+  TaskSnapshotV2,
 } from '../types/downloadV2';
 import { formatOutputContainerExtension } from '../types/downloadV2';
 import type { DownloadV2IpcClient } from '../ipc/tauriClient';
@@ -1237,6 +1238,10 @@ export function createSyntheticV2IpcClient(config?: {
 
     async rescheduleDownload(): Promise<void> {
       return;
+    },
+
+    async getTasksSnapshotV2(): Promise<TaskSnapshotV2[]> {
+      return [];
     },
   };
 }

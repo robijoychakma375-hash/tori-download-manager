@@ -2226,3 +2226,10 @@ pub async fn fetch_safe_thumbnail_v2(url: String) -> Result<Option<String>, Stri
         tdm_core::engine::thumbnail::base64_encode(bytes)
     )))
 }
+
+#[tauri::command]
+pub async fn get_tasks_snapshot_v2(
+    state: State<'_, AppState>,
+) -> Result<Vec<tdm_core::v2::TaskSnapshotV2>, String> {
+    state.manager.get_tasks_snapshot_v2().map_err(|e| e.to_string())
+}

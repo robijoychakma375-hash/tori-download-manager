@@ -31,6 +31,7 @@ import { Gate38_4VisualQaHarness } from './qa/Gate38_4VisualQaHarness';
 import { typeOfJob } from './utils';
 import { checkForUpdate } from './updater';
 import type { Update } from '@tauri-apps/plugin-updater';
+import type { TaskProgressEventV2, TaskSnapshotV2 } from './types/downloadV2';
 
 const DEFAULT_SETTINGS: AppSettings = {
   dir: 'C:\\Users\\User\\Downloads',
@@ -288,6 +289,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
   );
   const knownIdsRef = useRef<Set<string>>(new Set());
   const pendingProgressRef = useRef<Map<string, DownloadProgress>>(new Map());
+  const pendingV2ProgressRef = useRef<Map<string, TaskProgressEventV2>>(new Map());
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFlushTimeRef = useRef<number>(0);
   const lastUnknownReloadRef = useRef<number>(0);
@@ -526,8 +528,26 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       return;
     }
     try {
-      const list = await invoke<DownloadJob[]>('list_downloads');
-      const resolved = list || [];
+      const [list, snapshots] = await Promise.all([
+        invoke<DownloadJob[]>('list_downloads'),
+        invoke<TaskSnapshotV2[]>('get_tasks_snapshot_v2').catch(() => [] as TaskSnapshotV2[]),
+      ]);
+      const snapMap = new Map((snapshots || []).map((s) => [s.task_id, s]));
+      const resolved = (list || []).map((job) => {
+        const snap = snapMap.get(job.id);
+        if (!snap) return job;
+        return {
+          ...job,
+          v2_stage: snap.stage,
+          stage_label: snap.stage_label,
+          run_id: snap.run_id,
+          seq: snap.seq,
+          overall_percent: snap.overall_percent,
+          processing_percent: snap.processing_percent,
+          speed_bps: snap.speed_bps,
+          eta_seconds: snap.eta_seconds,
+        };
+      });
       knownIdsRef.current = new Set(resolved.map((d) => d.id));
       setDownloads(resolved);
       setSelectedIds((prev) =>
@@ -544,15 +564,50 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
-    if (pendingProgressRef.current.size === 0) return;
+    if (pendingProgressRef.current.size === 0 && pendingV2ProgressRef.current.size === 0) return;
 
     const batch = new Map(pendingProgressRef.current);
+    const v2Batch = new Map(pendingV2ProgressRef.current);
     pendingProgressRef.current.clear();
+    pendingV2ProgressRef.current.clear();
     lastFlushTimeRef.current = Date.now();
 
     setDownloads((prev) => {
       let anyChanged = false;
       const next = prev.map((job) => {
+        const v2 = v2Batch.get(job.id);
+        if (v2) {
+          const currentRunId = job.run_id ?? 0;
+          const currentSeq = job.seq ?? 0;
+          if (v2.run_id > currentRunId || (v2.run_id === currentRunId && v2.seq > currentSeq)) {
+            anyChanged = true;
+            return {
+              ...job,
+              v2_stage: v2.stage,
+              stage_label: v2.stage_label,
+              seq: v2.seq,
+              run_id: v2.run_id,
+              downloaded_bytes: v2.downloaded_bytes,
+              total_bytes: v2.total_bytes ?? job.total_bytes,
+              speed_bps: v2.smoothed_bps,
+              eta_seconds: v2.eta_seconds,
+              overall_percent: v2.overall_percent,
+              processing_percent: v2.processing_percent,
+              error_message: v2.error ? v2.error.user_message : job.error_message,
+              state:
+                v2.stage === 'COMPLETED'
+                  ? 'completed'
+                  : v2.stage === 'FAILED'
+                  ? 'failed'
+                  : v2.stage === 'PAUSED'
+                  ? 'paused'
+                  : v2.stage === 'CANCELED'
+                  ? 'cancelled'
+                  : job.state,
+            };
+          }
+        }
+
         const p = batch.get(job.id);
         if (!p) return job;
 
@@ -685,7 +740,18 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     const unlistenPromise = listen<DownloadEvent>('download-event', (event) => {
       const payload = event.payload;
 
-      if (payload.type === 'Progress') {
+      if (payload.type === 'V2Progress') {
+        const p = payload.payload;
+        if (!knownIdsRef.current.has(p.task_id)) {
+          const now = Date.now();
+          if (now - lastUnknownReloadRef.current > 500) {
+            lastUnknownReloadRef.current = now;
+            loadDownloads();
+          }
+        }
+        pendingV2ProgressRef.current.set(p.task_id, p);
+        scheduleProgressFlush();
+      } else if (payload.type === 'Progress') {
         const p = payload.payload;
         if (!knownIdsRef.current.has(p.id)) {
           const now = Date.now();
@@ -791,6 +857,12 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       }
     );
 
+    const unlistenResyncPromise = listen('tasks-resync-required', () => {
+      pendingProgressRef.current.clear();
+      pendingV2ProgressRef.current.clear();
+      loadDownloads();
+    });
+
     const allListeners = Promise.all([
       unlistenPromise,
       unlistenDeletedPromise,
@@ -798,6 +870,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       unlistenPlaylistModalPromise,
       unlistenNotifyPromise,
       unlistenToolNotifyPromise,
+      unlistenResyncPromise,
     ]);
 
     allListeners

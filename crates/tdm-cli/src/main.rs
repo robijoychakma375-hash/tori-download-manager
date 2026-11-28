@@ -82,6 +82,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         break;
                     }
                 }
+                DownloadEvent::V2Progress(p) => {
+                    if p.task_id == target_id {
+                        let total_str = p
+                            .total_bytes
+                            .map(|t| format!("{:.2} MB", t as f64 / 1_048_576.0))
+                            .unwrap_or_else(|| "unknown".to_string());
+                        let dl_str = format!("{:.2} MB", p.downloaded_bytes as f64 / 1_048_576.0);
+                        let speed_str = format!("{:.2} KB/s", p.smoothed_bps as f64 / 1024.0);
+                        let eta_str = p
+                            .eta_seconds
+                            .map(|e| format!("{}s", e))
+                            .unwrap_or_else(|| "--".to_string());
+                        print!(
+                            "\r[{}] Progress: {} / {} | Speed: {} | ETA: {}",
+                            p.stage_label,
+                            dl_str,
+                            total_str,
+                            speed_str,
+                            eta_str
+                        );
+                    }
+                }
             }
         }
     });

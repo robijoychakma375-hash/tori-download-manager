@@ -945,3 +945,78 @@ export function defaultRetryPolicy(): RetryPolicy {
     honor_retry_after: true,
   };
 }
+
+/** Authoritative 14-stage task lifecycle vocabulary (Gate 38.0 / Gate 38.7). */
+export type TaskStage =
+  | 'CREATED'
+  | 'DISCOVERING'
+  | 'READY'
+  | 'QUEUED'
+  | 'RESOLVING'
+  | 'DOWNLOADING'
+  | 'PAUSED'
+  | 'RETRY_WAIT'
+  | 'PROCESSING'
+  | 'VERIFYING'
+  | 'FINALIZING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELED';
+
+/** Sub-status within the current TaskStage. */
+export type StageStatus = 'active' | 'waiting' | 'stalled' | 'succeeding' | 'failing';
+
+/** Serialized FailureInfo contract from Rust backend. */
+export interface FailureInfoV2 {
+  category: string;
+  code: string;
+  user_message: string;
+  retryable: boolean;
+  failed_in_stage?: TaskStage | null;
+  sanitized_context?: string | null;
+  occurred_at: string;
+}
+
+/** Strictly typed mirror of Download System V2 real-time progress events. */
+export interface TaskProgressEventV2 {
+  event_version: number;
+  task_id: string;
+  run_id: number;
+  seq: number;
+  stage: TaskStage;
+  stage_status: StageStatus;
+  stage_label: string;
+  timestamp_ms: number;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  instantaneous_bps: number;
+  smoothed_bps: number;
+  eta_seconds: number | null;
+  completed_units?: number | null;
+  total_units?: number | null;
+  retry_count: number;
+  max_retries: number;
+  processing_percent?: number | null;
+  overall_percent?: number | null;
+  error?: FailureInfoV2 | null;
+}
+
+/** Authoritative per-task snapshot returned by get_tasks_snapshot_v2 for resync. */
+export interface TaskSnapshotV2 {
+  task_id: string;
+  filename: string;
+  stage: TaskStage;
+  stage_label: string;
+  run_id: number;
+  seq: number;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  speed_bps: number;
+  eta_seconds: number | null;
+  is_resumable: boolean;
+  processing_percent?: number | null;
+  overall_percent?: number | null;
+  error_message?: string | null;
+  created_at: string;
+  updated_at: string;
+}

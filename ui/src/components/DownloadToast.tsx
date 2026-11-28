@@ -69,6 +69,9 @@ function parentFolderLabel(targetPath: string): string {
 }
 
 function formatStatusLabel(job: DownloadJob): { text: string; cls: string } {
+  if (job.stage_label && job.state !== 'completed') {
+    return { text: job.stage_label, cls: 'v b' };
+  }
   switch (job.state) {
     case 'downloading':
       return { text: 'Downloading', cls: 'v b' };
@@ -130,7 +133,7 @@ function computeBarClass(state: JobState, totalKnown: boolean): string {
   if (state === 'completed') return 'done';
   if (state === 'paused' || state === 'pausing') return 'paused';
   if (state === 'failed' || state === 'cancelled') return 'failed';
-  if (!totalKnown && (state === 'downloading' || state === 'probing')) return 'unknown';
+  if ((!totalKnown || state === 'verifying') && (state === 'downloading' || state === 'probing' || state === 'verifying')) return 'unknown';
   return '';
 }
 
@@ -336,6 +339,40 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
       if (ev.type === 'Progress' && ev.payload.id === curId) {
         // Buffer progress updates; interval commits strictly at <= 1 Hz
         pendingProgressRef.current = ev.payload;
+      } else if (ev.type === 'V2Progress' && ev.payload.task_id === curId) {
+        const v2 = ev.payload;
+        setJob((prev) => {
+          if (!prev) return prev;
+          const curRun = prev.run_id ?? 0;
+          const curSeq = prev.seq ?? 0;
+          if (v2.run_id < curRun || (v2.run_id === curRun && v2.seq <= curSeq)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            v2_stage: v2.stage,
+            stage_label: v2.stage_label,
+            seq: v2.seq,
+            run_id: v2.run_id,
+            downloaded_bytes: v2.downloaded_bytes,
+            total_bytes: v2.total_bytes ?? prev.total_bytes,
+            speed_bps: v2.smoothed_bps,
+            eta_seconds: v2.eta_seconds,
+            overall_percent: v2.overall_percent,
+            processing_percent: v2.processing_percent,
+            error_message: v2.error ? v2.error.user_message : prev.error_message,
+            state:
+              v2.stage === 'COMPLETED'
+                ? 'completed'
+                : v2.stage === 'FAILED'
+                ? 'failed'
+                : v2.stage === 'PAUSED'
+                ? 'paused'
+                : v2.stage === 'CANCELED'
+                ? 'cancelled'
+                : prev.state,
+          };
+        });
       } else if (ev.type === 'StateChanged' && ev.payload.id === curId) {
         pendingProgressRef.current = null;
         const { state, error } = ev.payload;
@@ -489,8 +526,9 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
   const pctKnown = useMemo<number | null>(() => {
     if (!job) return null;
     if (job.state === 'completed') return 100;
+    if (job.overall_percent != null) return job.overall_percent;
     if (job.total_bytes != null && job.total_bytes > 0) {
-      return Math.min(100, Math.max(0, (job.downloaded_bytes / job.total_bytes) * 100));
+      return Math.min(99.9, Math.max(0, (job.downloaded_bytes / job.total_bytes) * 100));
     }
     return null;
   }, [job]);

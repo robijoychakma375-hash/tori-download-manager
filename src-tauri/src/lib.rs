@@ -238,101 +238,115 @@ pub fn run() {
 
             let bus_app_handle = app_handle.clone();
             tauri::async_runtime::spawn(async move {
-                while let Ok(event) = rx.recv().await {
-                    match &event {
-                        tdm_core::DownloadEvent::ShowWindow => {
-                            bus_minimized_flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                            tray::show_main_window(&bus_app_handle);
-                        }
-                        tdm_core::DownloadEvent::HideWindow => {
-                            if let Some(window) = bus_app_handle.get_webview_window("main") {
-                                let _ = window.hide();
-                                lifecycle::trim_memory();
-                            }
-                        }
-                        tdm_core::DownloadEvent::OpenProgressWindow { id } => {
-                            let app = bus_app_handle.clone();
-                            let m = mgr.clone();
-                            let id_c = id.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let _ =
-                                    commands::open_progress_window_internal(&app, &m, &id_c, false)
-                                        .await;
-                            });
-                        }
-                        tdm_core::DownloadEvent::Deleted { id } => {
-                            let _ = bus_app_handle.emit("download-deleted", id);
-                        }
-                        tdm_core::DownloadEvent::OpenPlaylistModal { url } => {
-                            bus_minimized_flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                            tray::show_main_window(&bus_app_handle);
-                            if mgr.is_frontend_playlist_ready() {
-                                let pending = mgr.pending_playlist_requests_snapshot();
-                                if !pending.is_empty() {
-                                    for req in pending {
-                                        let _ =
-                                            bus_app_handle.emit("open-playlist-modal-request", &req);
+                loop {
+                    match rx.recv().await {
+                        Ok(event) => {
+                            match &event {
+                                tdm_core::DownloadEvent::ShowWindow => {
+                                    bus_minimized_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    tray::show_main_window(&bus_app_handle);
+                                }
+                                tdm_core::DownloadEvent::HideWindow => {
+                                    if let Some(window) = bus_app_handle.get_webview_window("main") {
+                                        let _ = window.hide();
+                                        lifecycle::trim_memory();
                                     }
-                                } else {
-                                    let _ = bus_app_handle.emit("open-playlist-modal", url);
                                 }
-                            }
-                        }
-                        tdm_core::DownloadEvent::StateChanged {
-                            id,
-                            state: tdm_core::JobState::Completed,
-                            error: None,
-                        } => {
-                            let app = bus_app_handle.clone();
-                            let m = mgr.clone();
-                            let id_c = id.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let opts = m.get_completion_options(&id_c);
-                                if opts.notify_on_complete {
-                                    let fname = m
-                                        .get_download(&id_c)
-                                        .ok()
-                                        .flatten()
-                                        .map(|j| j.filename)
-                                        .unwrap_or_else(|| "Download".to_string());
-                                    let _ = app.emit(
-                                        "download-complete-notification",
-                                        serde_json::json!({ "id": &id_c, "filename": &fname }),
-                                    );
-                                    commands::send_desktop_notification(
-                                        "TORI Download Complete",
-                                        &fname,
-                                    );
+                                tdm_core::DownloadEvent::OpenProgressWindow { id } => {
+                                    let app = bus_app_handle.clone();
+                                    let m = mgr.clone();
+                                    let id_c = id.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        let _ =
+                                            commands::open_progress_window_internal(&app, &m, &id_c, false)
+                                                .await;
+                                    });
                                 }
-                                if opts.open_on_complete {
-                                    if let Ok(Some(job)) = m.get_download(&id_c) {
-                                        if commands::is_auto_open_safe_extension(&job.target_path) {
-                                            let _ = commands::open_file(job.target_path).await;
+                                tdm_core::DownloadEvent::Deleted { id } => {
+                                    let _ = bus_app_handle.emit("download-deleted", id);
+                                }
+                                tdm_core::DownloadEvent::OpenPlaylistModal { url } => {
+                                    bus_minimized_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    tray::show_main_window(&bus_app_handle);
+                                    if mgr.is_frontend_playlist_ready() {
+                                        let pending = mgr.pending_playlist_requests_snapshot();
+                                        if !pending.is_empty() {
+                                            for req in pending {
+                                                let _ =
+                                                    bus_app_handle.emit("open-playlist-modal-request", &req);
+                                            }
                                         } else {
-                                            lifecycle::log_event(
-                                                "SECURITY",
-                                                "AUTO_OPEN_BLOCKED_EXECUTABLE",
-                                                &format!(
-                                                    "Blocked automatic execution of potentially dangerous file extension for job {}",
-                                                    id_c
-                                                ),
-                                            );
-                                            let _ = commands::open_folder(job.target_path).await;
+                                            let _ = bus_app_handle.emit("open-playlist-modal", url);
                                         }
                                     }
                                 }
-                                if opts.close_on_complete {
-                                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                                    let label = commands::progress_window_label(&id_c);
-                                    if let Some(win) = app.get_webview_window(&label) {
-                                        let _ = win.close();
-                                    }
+                                tdm_core::DownloadEvent::StateChanged {
+                                    id,
+                                    state: tdm_core::JobState::Completed,
+                                    error: None,
+                                } => {
+                                    let app = bus_app_handle.clone();
+                                    let m = mgr.clone();
+                                    let id_c = id.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        let opts = m.get_completion_options(&id_c);
+                                        if opts.notify_on_complete {
+                                            let fname = m
+                                                .get_download(&id_c)
+                                                .ok()
+                                                .flatten()
+                                                .map(|j| j.filename)
+                                                .unwrap_or_else(|| "Download".to_string());
+                                            let _ = app.emit(
+                                                "download-complete-notification",
+                                                serde_json::json!({ "id": &id_c, "filename": &fname }),
+                                            );
+                                            commands::send_desktop_notification(
+                                                "TORI Download Complete",
+                                                &fname,
+                                            );
+                                        }
+                                        if opts.open_on_complete {
+                                            if let Ok(Some(job)) = m.get_download(&id_c) {
+                                                if commands::is_auto_open_safe_extension(&job.target_path) {
+                                                    let _ = commands::open_file(job.target_path).await;
+                                                } else {
+                                                    lifecycle::log_event(
+                                                        "SECURITY",
+                                                        "AUTO_OPEN_BLOCKED_EXECUTABLE",
+                                                        &format!(
+                                                            "Blocked automatic execution of potentially dangerous file extension for job {}",
+                                                            id_c
+                                                        ),
+                                                    );
+                                                    let _ = commands::open_folder(job.target_path).await;
+                                                }
+                                            }
+                                        }
+                                        if opts.close_on_complete {
+                                            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                                            let label = commands::progress_window_label(&id_c);
+                                            if let Some(win) = app.get_webview_window(&label) {
+                                                let _ = win.close();
+                                            }
+                                        }
+                                    });
                                 }
-                            });
+                                _ => {}
+                            }
+                            let _ = bus_app_handle.emit("download-event", &event);
                         }
-                        _ => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            eprintln!(
+                                "[TORI] EventBus lag detected: skipped {} events; broadcasting tasks-resync-required",
+                                skipped
+                            );
+                            let _ = bus_app_handle.emit("tasks-resync-required", ());
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            break;
+                        }
                     }
-                    let _ = bus_app_handle.emit("download-event", &event);
                 }
             });
 
@@ -364,17 +378,29 @@ pub fn run() {
             let tools_events_app = app_handle.clone();
             let mut tools_rx = setup_tools_manager.subscribe();
             tauri::async_runtime::spawn(async move {
-                while let Ok(evt) = tools_rx.recv().await {
-                    match evt {
-                        tdm_core::tools::ExternalToolsEvent::StatusChanged => {
+                loop {
+                    match tools_rx.recv().await {
+                        Ok(evt) => match evt {
+                            tdm_core::tools::ExternalToolsEvent::StatusChanged => {
+                                let _ = tools_events_app.emit("external-tools-status-changed", ());
+                            }
+                            tdm_core::tools::ExternalToolsEvent::Progress(prog) => {
+                                let _ = tools_events_app.emit("external-tools-progress", &prog);
+                            }
+                            tdm_core::tools::ExternalToolsEvent::Notification(notif) => {
+                                let _ = tools_events_app.emit("external-tools-notification", &notif);
+                                commands::send_tool_update_notification(&notif.title, &notif.body);
+                            }
+                        },
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            eprintln!(
+                                "[TORI] Tools updater broadcast receiver lagged by {} messages",
+                                skipped
+                            );
                             let _ = tools_events_app.emit("external-tools-status-changed", ());
                         }
-                        tdm_core::tools::ExternalToolsEvent::Progress(prog) => {
-                            let _ = tools_events_app.emit("external-tools-progress", &prog);
-                        }
-                        tdm_core::tools::ExternalToolsEvent::Notification(notif) => {
-                            let _ = tools_events_app.emit("external-tools-notification", &notif);
-                            commands::send_tool_update_notification(&notif.title, &notif.body);
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            break;
                         }
                     }
                 }
@@ -528,6 +554,7 @@ pub fn run() {
             submit_direct_download_v2,
             submit_planned_download_v2,
             fetch_safe_thumbnail_v2,
+            get_tasks_snapshot_v2,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building TORI Download Manager desktop application");
