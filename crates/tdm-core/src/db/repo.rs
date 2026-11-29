@@ -266,6 +266,9 @@ impl Database {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         for chunk in chunks {
+            let start_byte = (chunk.start_byte.min(i64::MAX as u64)) as i64;
+            let end_byte = (chunk.end_byte.min(i64::MAX as u64)) as i64;
+            let written_bytes = (chunk.written_bytes.min(i64::MAX as u64)) as i64;
             tx.execute(
                 "INSERT INTO download_chunks (
                     download_id, chunk_index, start_byte, end_byte, written_bytes, is_complete
@@ -278,9 +281,9 @@ impl Database {
                 params![
                     chunk.download_id,
                     chunk.chunk_index,
-                    chunk.start_byte,
-                    chunk.end_byte,
-                    chunk.written_bytes,
+                    start_byte,
+                    end_byte,
+                    written_bytes,
                     chunk.is_complete as i32,
                 ],
             )?;

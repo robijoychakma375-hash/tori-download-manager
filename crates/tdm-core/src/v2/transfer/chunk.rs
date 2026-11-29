@@ -78,7 +78,7 @@ impl ChunkScheduler {
                     download_id: task_id.to_string(),
                     chunk_index: 0,
                     start_byte: 0,
-                    end_byte: u64::MAX - 1,
+                    end_byte: i64::MAX as u64,
                     written_bytes: 0,
                     is_complete: false,
                 }]
@@ -220,6 +220,9 @@ impl ChunkScheduler {
         let mut guard = self.chunks.lock().await;
         if let Some(c) = guard.iter_mut().find(|c| c.chunk_index == chunk_index) {
             c.written_bytes = written;
+            if is_complete && c.end_byte >= (i64::MAX as u64) - 1000 {
+                c.end_byte = c.start_byte.saturating_add(written).saturating_sub(1);
+            }
             c.is_complete = is_complete;
         }
     }

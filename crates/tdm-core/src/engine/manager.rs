@@ -2563,6 +2563,13 @@ impl DownloadManager {
             current_run,
         ));
 
+        let session_token = session.current_cancel_token().await;
+        let parent_cancel = cancel_token.clone();
+        tokio::spawn(async move {
+            parent_cancel.cancelled().await;
+            session_token.cancel();
+        });
+
         let limiter = crate::v2::transfer::limiter::CompositeBandwidthLimiter::new(None, None);
         let security_policy = crate::v2::security::UrlSecurityPolicy::from_env();
         let coordinator = crate::v2::transfer::coordinator::TransferCoordinator::new(
@@ -2598,7 +2605,7 @@ impl DownloadManager {
                         &url,
                         part_path,
                         target_path,
-                        None,
+                        expected_bytes,
                         max_connections,
                         collision_policy,
                         move |downloaded, total| {
@@ -2623,6 +2630,10 @@ impl DownloadManager {
                     )
                     .await
                     .map_err(|e| EngineError::Other(e.to_string()))?;
+
+                if cancel_token.is_cancelled() {
+                    return Err(EngineError::Other("Transfer cancelled".to_string()));
+                }
 
                 {
                     let mut agg = aggregator.lock().unwrap();
@@ -2754,7 +2765,7 @@ impl DownloadManager {
                             video_input: hls_staging_file,
                             audio_input: None,
                             container: plan.output_plan().container.clone(),
-                            video_only: false,
+                            video_only: plan.format_selection().audio_format_id.is_none(),
                             expected_vcodec: None,
                             expected_acodec: None,
                             expected_duration_secs: None,
@@ -2830,11 +2841,12 @@ impl DownloadManager {
                         None
                     };
 
+                    let is_video_only = audio_staging_file.is_none() && plan.format_selection().audio_format_id.is_none();
                     crate::v2::processing::ProcessingJobSpec::Remux {
                         video_input: v_staging_file,
                         audio_input: audio_staging_file,
                         container: plan.output_plan().container.clone(),
-                        video_only: false,
+                        video_only: is_video_only,
                         expected_vcodec: None,
                         expected_acodec: None,
                         expected_duration_secs: None,
@@ -2856,7 +2868,7 @@ impl DownloadManager {
                             audio_url,
                             raw_part.clone(),
                             raw_part.clone(),
-                            None,
+                            expected_bytes,
                             max_conns,
                             crate::v2::capabilities::CollisionPolicy::Overwrite,
                             move |downloaded, total| {
@@ -2997,7 +3009,7 @@ impl DownloadManager {
                             v_url,
                             raw_part.clone(),
                             raw_part.clone(),
-                            None,
+                            expected_bytes,
                             max_conns,
                             crate::v2::capabilities::CollisionPolicy::Overwrite,
                             move |downloaded, total| {
@@ -3060,6 +3072,10 @@ impl DownloadManager {
                     )
                     .await
                     .map_err(|e| EngineError::Other(e.to_string()))?;
+
+                if cancel_token.is_cancelled() {
+                    return Err(EngineError::Other("Transfer cancelled".to_string()));
+                }
 
                 {
                     let mut agg = aggregator.lock().unwrap();

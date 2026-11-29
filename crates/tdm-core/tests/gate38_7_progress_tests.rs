@@ -396,6 +396,172 @@ fn test_evt_04_stream_guard_advances_on_newer_run_id() {
     assert_eq!(guard.active_run_id(), RunId::new(2).unwrap());
 }
 
+#[test]
+fn test_evt_05_guard_rejects_mismatched_task_id() {
+    let start = Instant::now();
+    let mut guard = ProgressStreamGuard::new("task-evt-5-a", RunId::INITIAL);
+    let mut agg = ProgressAggregator::new("task-evt-5-b", RunId::INITIAL, Some(10_000_000));
+    agg.update_transfer_bytes(0, start);
+    let event = agg.generate_event();
+    let err = guard.accept(&event).unwrap_err();
+    assert!(matches!(err, V2Error::ProgressInvariant(_)));
+}
+
+#[test]
+fn test_evt_06_guard_rejects_backwards_timestamp() {
+    let start = Instant::now();
+    let mut guard = ProgressStreamGuard::new("task-evt-6", RunId::INITIAL);
+    let mut agg = ProgressAggregator::new("task-evt-6", RunId::INITIAL, Some(10_000_000));
+    agg.update_transfer_bytes(0, start + Duration::from_millis(1000));
+    let event1 = agg.generate_event();
+    assert!(guard.accept(&event1).is_ok());
+
+    // Artificially construct an event with earlier timestamp
+    let mut event2 = event1.clone();
+    event2.seq = event1.seq + 1;
+    event2.timestamp_ms = event1.timestamp_ms.saturating_sub(500);
+    let err = guard.accept(&event2).unwrap_err();
+    assert!(matches!(err, V2Error::ProgressInvariant(_)));
+}
+
+#[test]
+fn test_evt_07_multiple_sequential_updates_increment_seq() {
+    let start = Instant::now();
+    let mut guard = ProgressStreamGuard::new("task-evt-7", RunId::INITIAL);
+    let mut agg = ProgressAggregator::new("task-evt-7", RunId::INITIAL, Some(10_000_000));
+    agg.update_transfer_bytes(0, start);
+
+    for i in 1..=10 {
+        agg.update_transfer_bytes(i * 500_000, start + Duration::from_millis(i * 100));
+        let event = agg.generate_event();
+        assert!(guard.accept(&event).is_ok());
+        assert_eq!(guard.last_seq(), i as u64);
+    }
+    assert_eq!(guard.last_seq(), 10);
+}
+
+#[test]
+fn test_evt_08_run_id_advance_manual_validation() {
+    let mut guard = ProgressStreamGuard::new("task-evt-8", RunId::new(2).unwrap());
+    // Stale RunId 1 is rejected
+    let err = guard.advance_run(RunId::new(1).unwrap()).unwrap_err();
+    assert!(matches!(err, V2Error::StaleRunRejected { .. }));
+
+    // Advance to RunId 3 succeeds
+    assert!(guard.advance_run(RunId::new(3).unwrap()).is_ok());
+    assert_eq!(guard.active_run_id(), RunId::new(3).unwrap());
+}
+
+#[test]
+fn test_evt_09_state_transitions_monotonic() {
+    let start = Instant::now();
+    let mut guard = ProgressStreamGuard::new("task-evt-9", RunId::INITIAL);
+    let mut agg = ProgressAggregator::new("task-evt-9", RunId::INITIAL, Some(1_000_000));
+    agg.update_transfer_bytes(0, start);
+    let e0 = agg.generate_event();
+    assert!(guard.accept(&e0).is_ok());
+
+    agg.update_transfer_bytes(500_000, start + Duration::from_millis(100));
+    let e1 = agg.generate_event();
+    assert!(guard.accept(&e1).is_ok());
+
+    agg.update_processing(50.0, Some("Transcoding"));
+    let e2 = agg.generate_event();
+    assert!(guard.accept(&e2).is_ok());
+
+    agg.record_completed();
+    let e3 = agg.generate_event();
+    assert!(guard.accept(&e3).is_ok());
+    assert_eq!(e3.stage, TaskStage::Completed);
+    assert_eq!(guard.last_seq(), 4);
+}
+
+#[test]
+fn test_evt_10_segmented_units_monotonic_tracking() {
+    let start = Instant::now();
+    let mut guard = ProgressStreamGuard::new("task-evt-10", RunId::INITIAL);
+    let mut agg = ProgressAggregator::new("task-evt-10", RunId::INITIAL, None);
+    agg.update_transfer_bytes(0, start);
+
+    agg.update_segmented_units(0, Some(10));
+    let e1 = agg.generate_event();
+    assert!(guard.accept(&e1).is_ok());
+
+    agg.update_segmented_units(5, Some(10));
+    let e2 = agg.generate_event();
+    assert!(guard.accept(&e2).is_ok());
+    assert_eq!(e2.completed_units, Some(5));
+    assert_eq!(e2.total_units, Some(10));
+
+    agg.update_segmented_units(10, Some(10));
+    let e3 = agg.generate_event();
+    assert!(guard.accept(&e3).is_ok());
+    assert_eq!(e3.completed_units, Some(10));
+    assert_eq!(e3.total_units, Some(10));
+}
+
+#[test]
+fn test_evt_11_processing_percent_clamping_and_monotonicity() {
+    let mut agg = ProgressAggregator::new("task-evt-11", RunId::INITIAL, None);
+    agg.update_processing(150.0, Some("Overclamped"));
+    let e = agg.generate_event();
+    assert_eq!(e.processing_percent, Some(99.9));
+
+    agg.update_processing(-25.0, Some("Underclamped"));
+    let e2 = agg.generate_event();
+    assert_eq!(e2.processing_percent, Some(0.0));
+}
+
+#[test]
+fn test_evt_12_record_failed_transitions_to_failed_state() {
+    let mut agg = ProgressAggregator::new("task-evt-12", RunId::INITIAL, None);
+    let fail = FailureInfo::new(FailureCategory::NetworkTimeout, "Test error", Some(TaskStage::Downloading));
+    agg.record_failed(fail);
+    let e = agg.generate_event();
+    assert_eq!(e.stage, TaskStage::Failed);
+    assert!(e.error.is_some());
+    assert_eq!(e.error.unwrap().user_message, "Test error");
+}
+
+#[test]
+fn test_evt_13_record_paused_transitions_to_paused_state() {
+    let mut agg = ProgressAggregator::new("task-evt-13", RunId::INITIAL, None);
+    agg.record_pause();
+    let e = agg.generate_event();
+    assert_eq!(e.stage, TaskStage::Paused);
+}
+
+#[test]
+fn test_evt_14_record_canceled_transitions_to_canceled_state() {
+    let mut agg = ProgressAggregator::new("task-evt-14", RunId::INITIAL, None);
+    agg.record_canceled();
+    let e = agg.generate_event();
+    assert_eq!(e.stage, TaskStage::Canceled);
+}
+
+#[test]
+fn test_evt_15_end_to_end_eventbus_emission_and_listener_reception() {
+    use tdm_core::engine::events::{DownloadEvent, EventBus};
+    let bus = EventBus::default();
+    let mut rx = bus.subscribe();
+
+    let mut agg = ProgressAggregator::new("task-evt-15", RunId::INITIAL, Some(1_000_000));
+    agg.update_transfer_bytes(500_000, Instant::now());
+    let event = agg.generate_event();
+
+    bus.emit(DownloadEvent::V2Progress(event));
+
+    let received = rx.try_recv().expect("EventBus failed to receive event");
+    match received {
+        DownloadEvent::V2Progress(v2_evt) => {
+            assert_eq!(v2_evt.task_id, "task-evt-15");
+            assert_eq!(v2_evt.downloaded_bytes, 500_000);
+            assert_eq!(v2_evt.seq, 1);
+        }
+        other => panic!("Unexpected event received: {:?}", other),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 6. Startup Crash Reconciliation (REC-01..08)
 // ---------------------------------------------------------------------------

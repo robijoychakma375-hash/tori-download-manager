@@ -73,9 +73,15 @@ impl RangeValidator {
         start: u64,
         end: u64,
     ) -> reqwest::RequestBuilder {
-        builder
-            .header(RANGE, Self::format_range_header(start, end))
-            .header(ACCEPT_ENCODING, "identity")
+        if end >= (i64::MAX as u64) - 1000 {
+            builder
+                .header(RANGE, Self::format_open_range_header(start))
+                .header(ACCEPT_ENCODING, "identity")
+        } else {
+            builder
+                .header(RANGE, Self::format_range_header(start, end))
+                .header(ACCEPT_ENCODING, "identity")
+        }
     }
 
     /// Parses an RFC 9110 `Content-Range` header value:

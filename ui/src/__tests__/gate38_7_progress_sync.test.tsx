@@ -9,12 +9,12 @@
  * 5. Snapshot resync contract and formatting accuracy.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen } from '@testing-library/react';
 import { DownloadTable } from '../components/DownloadTable';
 import type { DownloadJob } from '../types';
-import type { TaskProgressEventV2, TaskSnapshotV2 } from '../types/downloadV2';
+import type { TaskProgressEventV2 } from '../types/downloadV2';
 
 function createSampleJob(overrides: Partial<DownloadJob> = {}): DownloadJob {
   return {
