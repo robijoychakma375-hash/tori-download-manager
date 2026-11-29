@@ -583,6 +583,12 @@ impl DownloadManager {
     }
 
     pub fn get_system_download_dir() -> PathBuf {
+        if let Ok(custom) = std::env::var("TORI_DOWNLOADS_DIR") {
+            let clean = custom.trim();
+            if !clean.is_empty() {
+                return PathBuf::from(clean);
+            }
+        }
         if let Ok(profile) = std::env::var("USERPROFILE") {
             let downloads = PathBuf::from(profile).join("Downloads");
             if downloads.exists() {

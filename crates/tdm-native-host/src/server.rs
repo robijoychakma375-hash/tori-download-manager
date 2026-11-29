@@ -1645,6 +1645,13 @@ pub fn get_or_create_token(db: &Database) -> String {
 }
 
 pub fn get_configured_port(db: &Database) -> u16 {
+    if let Ok(env_port) = std::env::var("TORI_SERVER_PORT") {
+        if let Ok(p) = env_port.trim().parse::<u16>() {
+            if p > 0 {
+                return p;
+            }
+        }
+    }
     if let Ok(Some(saved)) = db.get_setting("app_settings") {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&saved) {
             if let Some(p) = val.get("port").and_then(|p| p.as_u64()) {
@@ -1653,6 +1660,9 @@ pub fn get_configured_port(db: &Database) -> u16 {
                 }
             }
         }
+    }
+    if std::env::var("TORI_QA_PROFILE").is_ok() {
+        return 6810;
     }
     DEFAULT_PORT
 }

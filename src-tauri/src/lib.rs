@@ -1,16 +1,16 @@
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 use tdm_core::{Database, DownloadManager, EventBus};
 use tokio_util::sync::CancellationToken;
 
 mod commands;
+pub mod isolation;
 pub mod lifecycle;
 mod state;
 pub mod tray;
 
 use commands::*;
+use isolation::IsolationConfig;
 use state::AppState;
 
 pub fn run() {
@@ -33,6 +33,29 @@ pub fn run() {
         || std::env::var("TORI_ENABLE_CLOSE_TO_TRAY")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+
+    // Desktop Isolation Subsystem (Gate 38.7B): Resolve isolation profile before any IPC/pipe checks
+    let isolation = match IsolationConfig::resolve() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("[TORI FATAL] Desktop isolation security violation: {}", err);
+            lifecycle::log_event("APP", "FATAL_ISOLATION_ERROR", &err.to_string());
+            std::process::exit(1);
+        }
+    };
+    if isolation.is_isolated {
+        lifecycle::log_event(
+            "APP",
+            "ISOLATION_ACTIVE",
+            &format!(
+                "Isolated QA profile '{}' active: pipe={}, app_id={}, port={}",
+                isolation.profile_id.as_deref().unwrap_or("unnamed"),
+                isolation.ipc_pipe_name,
+                isolation.app_identifier,
+                isolation.server_port
+            ),
+        );
+    }
 
     // Single-Instance Check: If a primary instance is already active with the Named Pipe server,
     // request that the primary instance bring its window to the foreground, then exit cleanly.
@@ -68,29 +91,8 @@ pub fn run() {
         return;
     }
 
-    // Data directory resolution: TORI_DATA_DIR or %APPDATA%/tori-download-manager
-    let data_dir = if let Ok(override_dir) = std::env::var("TORI_DATA_DIR") {
-        PathBuf::from(override_dir)
-    } else if let Ok(app_data) = std::env::var("APPDATA") {
-        PathBuf::from(app_data).join("tori-download-manager")
-    } else {
-        PathBuf::from(".tdm-data")
-    };
-
-    if !data_dir.exists() {
-        let _ = fs::create_dir_all(&data_dir);
-    }
-
-    // Isolate WebView2 user profile whenever TORI_DATA_DIR is set so QA/test runs
-    // never share or pollute the user's production WebView2 localStorage.
-    if std::env::var("TORI_DATA_DIR").is_ok() && std::env::var("WEBVIEW2_USER_DATA_FOLDER").is_err()
-    {
-        let isolated_webview = data_dir.join("EBWebView");
-        let _ = fs::create_dir_all(&isolated_webview);
-        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &isolated_webview);
-    }
-
-    let db_path = data_dir.join("tdm_storage.sqlite");
+    let data_dir = isolation.data_dir.clone();
+    let db_path = isolation.db_path.clone();
     let db = Database::open(&db_path).expect("Failed to initialize TDM SQLite database");
     let event_bus = EventBus::default();
 
@@ -556,7 +558,13 @@ pub fn run() {
             fetch_safe_thumbnail_v2,
             get_tasks_snapshot_v2,
         ])
-        .build(tauri::generate_context!())
+        .build({
+            let mut ctx = tauri::generate_context!();
+            if isolation.is_isolated {
+                ctx.config_mut().identifier = isolation.app_identifier.clone();
+            }
+            ctx
+        })
         .expect("Error while building TORI Download Manager desktop application");
 
     app.run(|app_handle, event| match event {

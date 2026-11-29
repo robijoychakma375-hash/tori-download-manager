@@ -29,6 +29,31 @@ pub fn get_ipc_pipe_name() -> String {
             return trimmed.to_string();
         }
     }
+    if let Ok(profile) = std::env::var("TORI_QA_PROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            return format!(r"\\.\pipe\tori-qa-{}-ipc", trimmed);
+        }
+    }
+    if let Ok(data_dir) = std::env::var("TORI_DATA_DIR") {
+        let trimmed = data_dir.trim();
+        if !trimmed.is_empty() {
+            let is_prod = if let Ok(app_data) = std::env::var("APPDATA") {
+                let prod = PathBuf::from(app_data).join("tori-download-manager");
+                Path::new(trimmed) == prod
+            } else {
+                false
+            };
+            if !is_prod {
+                let mut hash: u64 = 0xcbf29ce484222325;
+                for byte in trimmed.to_lowercase().as_bytes() {
+                    hash ^= u64::from(*byte);
+                    hash = hash.wrapping_mul(0x100000001b3);
+                }
+                return format!(r"\\.\pipe\tori-qa-dir-{:012x}-ipc", hash & 0x0000_ffff_ffff_ffff);
+            }
+        }
+    }
     IPC_PIPE_NAME.to_string()
 }
 

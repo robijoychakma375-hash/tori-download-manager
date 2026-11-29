@@ -12,6 +12,7 @@ pub mod discovery;
 pub mod error;
 pub mod format;
 pub mod input;
+pub mod isolation;
 pub mod output;
 pub mod plan;
 pub mod planner;
@@ -67,6 +68,7 @@ pub use input::{
     InputAmbiguity, InputValidationError, RecommendedInputAction, ValidatedDownloadInput,
     YoutubeListKind, YoutubeUrlContext, REJECTED_INPUT_SCHEMES,
 };
+pub use isolation::*;
 pub use output::{
     parse_ffmpeg_table_names, parse_output_container_strict, AudioExtractionPlan,
     AudioExtractionProfile, MediaProcessingPlan, OutputContainerDecisionEngine, OutputDecision,
