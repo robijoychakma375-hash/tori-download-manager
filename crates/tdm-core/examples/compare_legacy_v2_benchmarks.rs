@@ -1,5 +1,4 @@
 use std::fs;
-use std::sync::Arc;
 use std::time::Instant;
 use tempfile::tempdir;
 
@@ -18,7 +17,11 @@ async fn main() {
     println!("   CONTROLLED LOCAL SYNTHETIC BENCHMARKS: LEGACY (v1.0.9) vs DOWNLOAD SYSTEM V2");
     println!("==========================================================================================");
 
-    let sizes = vec![("10 MB", 10 * 1024 * 1024), ("50 MB", 50 * 1024 * 1024)];
+    let sizes = vec![
+        ("10 MB", 10 * 1024 * 1024),
+        ("50 MB", 50 * 1024 * 1024),
+        ("100 MB", 100 * 1024 * 1024),
+    ];
 
     println!(
         "{:<10} | {:<12} | {:<16} | {:<16} | {:<12}",

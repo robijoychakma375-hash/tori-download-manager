@@ -209,6 +209,7 @@ fn is_media_portal_url(url: &str) -> bool {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn create_download(
     url: String,
     destination: Option<String>,

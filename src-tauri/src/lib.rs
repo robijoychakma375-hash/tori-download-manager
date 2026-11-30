@@ -475,10 +475,8 @@ pub fn run() {
                         }
                     }
                 }
-                tauri::WindowEvent::Destroyed => {
-                    if window.label() == "main" {
-                        lifecycle::log_event("WINDOW", "DESTROYED", "label=main");
-                    }
+                tauri::WindowEvent::Destroyed if window.label() == "main" => {
+                    lifecycle::log_event("WINDOW", "DESTROYED", "label=main");
                 }
                 _ => {}
             }
