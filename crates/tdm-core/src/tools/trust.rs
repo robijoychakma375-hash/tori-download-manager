@@ -108,7 +108,7 @@ pub fn build_trusted_http_client(
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_secs))
         .connect_timeout(std::time::Duration::from_secs(15))
-        .read_timeout(std::time::Duration::from_secs(timeout_secs.min(90).max(1)))
+        .read_timeout(std::time::Duration::from_secs(timeout_secs.clamp(1, 90)))
         .redirect(redirect_policy)
         .user_agent(concat!(
             "TORI-Download-Manager/",
@@ -188,11 +188,7 @@ pub fn validate_windows_x64_pe_bytes(data: &[u8]) -> Result<()> {
 
 /// Verifies a TORI Minisign Ed25519 detached signature over `payload`.
 /// Supports both base64-encoded minisign pubkey boxes (like `tauri.conf.json`) and raw two-line minisign boxes.
-pub fn verify_minisign_ed25519(
-    pubkey_input: &str,
-    payload: &[u8],
-    sig_text: &str,
-) -> Result<()> {
+pub fn verify_minisign_ed25519(pubkey_input: &str, payload: &[u8], sig_text: &str) -> Result<()> {
     let trimmed_key = pubkey_input.trim();
     let pk = if trimmed_key.contains('\n') || trimmed_key.starts_with("untrusted comment:") {
         minisign_verify::PublicKey::decode(trimmed_key)
@@ -213,15 +209,14 @@ pub fn verify_minisign_ed25519(
     .map_err(|e| EngineError::Other(format!("Invalid Ed25519 public key: {}", e)))?;
 
     let trimmed_sig = sig_text.trim();
-    let decoded_sig_text = if trimmed_sig.contains('\n')
-        || trimmed_sig.starts_with("untrusted comment:")
-    {
-        trimmed_sig.to_string()
-    } else if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(trimmed_sig) {
-        String::from_utf8(raw).unwrap_or_else(|_| trimmed_sig.to_string())
-    } else {
-        trimmed_sig.to_string()
-    };
+    let decoded_sig_text =
+        if trimmed_sig.contains('\n') || trimmed_sig.starts_with("untrusted comment:") {
+            trimmed_sig.to_string()
+        } else if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(trimmed_sig) {
+            String::from_utf8(raw).unwrap_or_else(|_| trimmed_sig.to_string())
+        } else {
+            trimmed_sig.to_string()
+        };
 
     let sig = minisign_verify::Signature::decode(&decoded_sig_text)
         .map_err(|e| EngineError::Other(format!("Invalid Ed25519 signature format: {}", e)))?;
@@ -491,10 +486,7 @@ pub fn reject_duplicate_json_keys(input: &[u8]) -> Result<()> {
                     let mut seen = HashSet::new();
                     while let Some(key) = map.next_key::<String>()? {
                         if !seen.insert(key.clone()) {
-                            return Err(de::Error::custom(format!(
-                                "duplicate JSON key '{}'",
-                                key
-                            )));
+                            return Err(de::Error::custom(format!("duplicate JSON key '{}'", key)));
                         }
                         let _ = map.next_value::<NoDupValue>()?;
                     }
@@ -626,7 +618,9 @@ fn parse_openpgp_packets(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
             // New packet format (RFC 4880 Section 4.2.2)
             let tag = ptag & 0x3F;
             if pos >= bytes.len() {
-                return Err(EngineError::Other("Truncated OpenPGP packet length".to_string()));
+                return Err(EngineError::Other(
+                    "Truncated OpenPGP packet length".to_string(),
+                ));
             }
             let first = bytes[pos] as usize;
             pos += 1;
@@ -634,14 +628,18 @@ fn parse_openpgp_packets(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
                 first
             } else if first < 224 {
                 if pos >= bytes.len() {
-                    return Err(EngineError::Other("Truncated 2-byte OpenPGP length".to_string()));
+                    return Err(EngineError::Other(
+                        "Truncated 2-byte OpenPGP length".to_string(),
+                    ));
                 }
                 let second = bytes[pos] as usize;
                 pos += 1;
                 ((first - 192) << 8) + second + 192
             } else if first == 255 {
                 if pos + 4 > bytes.len() {
-                    return Err(EngineError::Other("Truncated 5-byte OpenPGP length".to_string()));
+                    return Err(EngineError::Other(
+                        "Truncated 5-byte OpenPGP length".to_string(),
+                    ));
                 }
                 let len = u32::from_be_bytes([
                     bytes[pos],
@@ -664,7 +662,9 @@ fn parse_openpgp_packets(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
             let len = match len_type {
                 0 => {
                     if pos >= bytes.len() {
-                        return Err(EngineError::Other("Truncated old-format 1-byte length".to_string()));
+                        return Err(EngineError::Other(
+                            "Truncated old-format 1-byte length".to_string(),
+                        ));
                     }
                     let l = bytes[pos] as usize;
                     pos += 1;
@@ -672,7 +672,9 @@ fn parse_openpgp_packets(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
                 }
                 1 => {
                     if pos + 2 > bytes.len() {
-                        return Err(EngineError::Other("Truncated old-format 2-byte length".to_string()));
+                        return Err(EngineError::Other(
+                            "Truncated old-format 2-byte length".to_string(),
+                        ));
                     }
                     let l = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
                     pos += 2;
@@ -680,7 +682,9 @@ fn parse_openpgp_packets(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
                 }
                 2 => {
                     if pos + 4 > bytes.len() {
-                        return Err(EngineError::Other("Truncated old-format 4-byte length".to_string()));
+                        return Err(EngineError::Other(
+                            "Truncated old-format 4-byte length".to_string(),
+                        ));
                     }
                     let l = u32::from_be_bytes([
                         bytes[pos],
@@ -710,7 +714,9 @@ fn parse_openpgp_packets(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
 
 fn read_mpi(buf: &[u8], pos: &mut usize) -> Result<Vec<u8>> {
     if *pos + 2 > buf.len() {
-        return Err(EngineError::Other("Truncated OpenPGP MPI bit-length".to_string()));
+        return Err(EngineError::Other(
+            "Truncated OpenPGP MPI bit-length".to_string(),
+        ));
     }
     let bit_len = u16::from_be_bytes([buf[*pos], buf[*pos + 1]]) as usize;
     *pos += 2;
@@ -739,7 +745,9 @@ pub fn parse_and_pin_openpgp_rsa_pubkey(
     let (_, body) = packets
         .into_iter()
         .find(|(tag, _)| *tag == 6)
-        .ok_or_else(|| EngineError::Other("OpenPGP Public-Key packet (tag 6) missing".to_string()))?;
+        .ok_or_else(|| {
+            EngineError::Other("OpenPGP Public-Key packet (tag 6) missing".to_string())
+        })?;
 
     if body.len() < 6 || body[0] != 4 {
         return Err(EngineError::Other(
@@ -980,7 +988,9 @@ mod tests {
     fn test_pinned_ytdlp_openpgp_key_parses_and_matches_fingerprint() {
         let parsed =
             parse_and_pin_openpgp_rsa_pubkey(YTDLP_PGP_PUBKEY_ASC, YTDLP_PGP_FINGERPRINT_HEX)
-                .expect("Embedded official yt-dlp OpenPGP key must parse and match pinned fingerprint");
+                .expect(
+                    "Embedded official yt-dlp OpenPGP key must parse and match pinned fingerprint",
+                );
         assert_eq!(parsed.fingerprint_hex, YTDLP_PGP_FINGERPRINT_HEX);
         assert_eq!(parsed.modulus_bytes, 512); // RSA-4096
     }
@@ -996,10 +1006,24 @@ mod tests {
 
     #[test]
     fn test_trusted_url_policy() {
-        assert!(validate_trusted_url("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", false).is_ok());
-        assert!(validate_trusted_url("https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe", false).is_ok());
-        assert!(validate_trusted_url("https://objects.githubusercontent.com/some/asset", false).is_ok());
-        assert!(validate_trusted_url("http://github.com/yt-dlp/yt-dlp/releases/download/x/yt-dlp.exe", false).is_err());
+        assert!(validate_trusted_url(
+            "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest",
+            false
+        )
+        .is_ok());
+        assert!(validate_trusted_url(
+            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe",
+            false
+        )
+        .is_ok());
+        assert!(
+            validate_trusted_url("https://objects.githubusercontent.com/some/asset", false).is_ok()
+        );
+        assert!(validate_trusted_url(
+            "http://github.com/yt-dlp/yt-dlp/releases/download/x/yt-dlp.exe",
+            false
+        )
+        .is_err());
         assert!(validate_trusted_url("https://evil.example.com/yt-dlp.exe", false).is_err());
         assert!(validate_trusted_url("http://127.0.0.1:8080/tools.json", false).is_err());
         assert!(validate_trusted_url("http://127.0.0.1:8080/tools.json", true).is_ok());

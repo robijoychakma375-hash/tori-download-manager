@@ -204,7 +204,9 @@ impl MediaResolver {
 
         // Reject YouTube Mix / Radio collections as unsupported
         let lower = url_str.to_lowercase();
-        if (lower.contains("list=rd") || lower.contains("list=ul") || lower.contains("start_radio=1"))
+        if (lower.contains("list=rd")
+            || lower.contains("list=ul")
+            || lower.contains("start_radio=1"))
             && !lower.contains("list=pl")
             && !lower.contains("list=olak")
         {
@@ -1299,7 +1301,8 @@ fn is_direct_media_extension(url: &str) -> bool {
 fn extract_filename(url: &str, headers: &reqwest::header::HeaderMap) -> String {
     if let Some(cd) = headers.get(reqwest::header::CONTENT_DISPOSITION) {
         if let Ok(cd_str) = cd.to_str() {
-            if let Some(filename) = crate::engine::probe::parse_content_disposition_filename(cd_str) {
+            if let Some(filename) = crate::engine::probe::parse_content_disposition_filename(cd_str)
+            {
                 return filename;
             }
         }

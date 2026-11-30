@@ -228,7 +228,9 @@ fn build_manifest(
             provenance: Some(ManifestProvenance {
                 upstream_provider: "BtbN/FFmpeg-Builds".to_string(),
                 upstream_release: "autobuild-2026-11-20-12-40".to_string(),
-                upstream_url: "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-20-12-40".to_string(),
+                upstream_url:
+                    "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-20-12-40"
+                        .to_string(),
                 approved_by: "TORI Gate 33 Security Test".to_string(),
                 approved_at: published_at.to_rfc3339(),
             }),
@@ -300,10 +302,14 @@ async fn test_gate33_keyring_separation_purpose_revocation_and_transition() {
 
     // 1. Valid legacy tools signature during transition -> ACCEPTED
     let legacy_sig = legacy_key.sign_b64(payload);
-    let v_legacy = verify_minisign_with_keyring(&transition_keyring, payload, &legacy_sig, now, 900)
-        .expect("Scenario 1: valid legacy transition key must be accepted");
+    let v_legacy =
+        verify_minisign_with_keyring(&transition_keyring, payload, &legacy_sig, now, 900)
+            .expect("Scenario 1: valid legacy transition key must be accepted");
     assert_eq!(v_legacy.key_id, legacy_key.key_id_hex);
-    assert_eq!(v_legacy.purpose, SigningKeyPurpose::ExternalToolsLegacyShared);
+    assert_eq!(
+        v_legacy.purpose,
+        SigningKeyPurpose::ExternalToolsLegacyShared
+    );
 
     // 2. Valid dedicated tools signature -> ACCEPTED
     let ded_sig = dedicated_key.sign_b64(payload);
@@ -316,7 +322,9 @@ async fn test_gate33_keyring_separation_purpose_revocation_and_transition() {
     let unk_sig = unknown_key.sign_b64(payload);
     let err_unk = verify_minisign_with_keyring(&transition_keyring, payload, &unk_sig, now, 900)
         .expect_err("Scenario 3: unknown key must be rejected");
-    assert!(err_unk.to_string().contains("unknown untrusted signing key"));
+    assert!(err_unk
+        .to_string()
+        .contains("unknown untrusted signing key"));
 
     // 4. Wrong-purpose key rejection (DesktopAppUpdater key cannot verify tools manifest) -> REJECTED
     let desk_sig = desktop_only_key.sign_b64(payload);
@@ -435,7 +443,10 @@ async fn test_gate33_keyring_separation_purpose_revocation_and_transition() {
         ManifestFetchOutcome::Available(v) => v,
         other => panic!("Expected rev 2 dedicated acceptance, got {:?}", other),
     };
-    assert_eq!(v2.verified_key_id.as_deref(), Some(dedicated_key.key_id_hex.as_str()));
+    assert_eq!(
+        v2.verified_key_id.as_deref(),
+        Some(dedicated_key.key_id_hex.as_str())
+    );
 
     // Roll back signer to legacy key at rev 3 (strictly higher revision) during Stage 2 transition!
     let state_after_2 = ManifestAntiReplayState {
@@ -482,7 +493,10 @@ async fn test_gate33_keyring_separation_purpose_revocation_and_transition() {
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(m4_bytes.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(m4_legacy_sig.clone()));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(m4_legacy_sig.clone()),
+        );
         r.insert("/tools-manifest.json.tools.sig".into(), text_ok(m4_ded_sig));
     }
     let state_after_3 = ManifestAntiReplayState {
@@ -492,13 +506,19 @@ async fn test_gate33_keyring_separation_purpose_revocation_and_transition() {
     let out4 = fetch_signed_tools_manifest(&cfg, &state_after_3, now).await;
     match out4 {
         ManifestFetchOutcome::Available(v) => {
-            assert_eq!(v.verified_key_id.as_deref(), Some(legacy_key.key_id_hex.as_str()));
+            assert_eq!(
+                v.verified_key_id.as_deref(),
+                Some(legacy_key.key_id_hex.as_str())
+            );
             assert_eq!(
                 v.dual_signature_verified_key_id.as_deref(),
                 Some(dedicated_key.key_id_hex.as_str())
             );
         }
-        other => panic!("Scenario 15: dual-signature manifest must pass, got {:?}", other),
+        other => panic!(
+            "Scenario 15: dual-signature manifest must pass, got {:?}",
+            other
+        ),
     }
 
     // 35. Existing v1.0.7 client compatibility: client knowing ONLY legacy key ignores `.tools.sig`
@@ -584,7 +604,10 @@ async fn test_gate33_manifest_policy_replay_equivocation_partial_and_redirect_re
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b_exp.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b_exp)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b_exp)),
+        );
     }
     assert!(matches!(
         fetch_signed_tools_manifest(&cfg, &ManifestAntiReplayState::default(), now).await,
@@ -605,7 +628,10 @@ async fn test_gate33_manifest_policy_replay_equivocation_partial_and_redirect_re
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b_fut.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b_fut)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b_fut)),
+        );
     }
     assert!(matches!(
         fetch_signed_tools_manifest(&cfg, &ManifestAntiReplayState::default(), now).await,
@@ -627,7 +653,10 @@ async fn test_gate33_manifest_policy_replay_equivocation_partial_and_redirect_re
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b_rev2.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b_rev2)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b_rev2)),
+        );
     }
     let state_rev3 = ManifestAntiReplayState {
         highest_accepted_revision: 3,
@@ -660,7 +689,10 @@ async fn test_gate33_manifest_policy_replay_equivocation_partial_and_redirect_re
     );
     {
         let mut r = routes.lock().await;
-        r.insert("/tools-manifest.json".into(), json_ok(dup_json.as_bytes().to_vec()));
+        r.insert(
+            "/tools-manifest.json".into(),
+            json_ok(dup_json.as_bytes().to_vec()),
+        );
         r.insert(
             "/tools-manifest.json.sig".into(),
             text_ok(key.sign_b64(dup_json.as_bytes())),
@@ -678,7 +710,10 @@ async fn test_gate33_manifest_policy_replay_equivocation_partial_and_redirect_re
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b_bs.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b_bs)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b_bs)),
+        );
     }
     assert!(matches!(
         fetch_signed_tools_manifest(&cfg, &ManifestAntiReplayState::default(), now).await,
@@ -692,7 +727,10 @@ async fn test_gate33_manifest_policy_replay_equivocation_partial_and_redirect_re
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b_bp.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b_bp)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b_bp)),
+        );
     }
     assert!(matches!(
         fetch_signed_tools_manifest(&cfg, &ManifestAntiReplayState::default(), now).await,
@@ -735,7 +773,10 @@ async fn test_gate33_manifest_policy_replay_equivocation_partial_and_redirect_re
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b_lin.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b_lin)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b_lin)),
+        );
         r.insert(
             "/ytdlp-latest".into(),
             json_ok(br#"{"tag_name":"2026.08.19","assets":[]}"#.to_vec()),
@@ -748,7 +789,11 @@ async fn test_gate33_manifest_policy_replay_equivocation_partial_and_redirect_re
     mgr_cfg.register_globally = false;
     let mgr = ExternalToolsManager::with_config(db, tmp.path().to_path_buf(), mgr_cfg).unwrap();
     let snap = mgr.check_for_updates(true).await.unwrap();
-    let ff = snap.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
+    let ff = snap
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
     assert_eq!(ff.update_status, ToolUpdateStatus::SourceUntrusted);
     assert!(
         ff.last_error
@@ -788,11 +833,17 @@ async fn test_gate33_tampered_missing_artifact_downgrade_and_prod_keyring_defaul
     assert_eq!(def_kr.keys.len(), 2);
     assert_eq!(def_kr.keys[0].key_id, TORI_ED25519_KEY_ID);
     assert_eq!(def_kr.keys[0].pubkey_b64, TORI_ED25519_PUBKEY_B64);
-    assert_eq!(def_kr.keys[0].purpose, SigningKeyPurpose::ExternalToolsLegacyShared);
+    assert_eq!(
+        def_kr.keys[0].purpose,
+        SigningKeyPurpose::ExternalToolsLegacyShared
+    );
     assert_eq!(def_kr.keys[0].status, TrustedKeyStatus::TransitionLegacy);
     assert_eq!(def_kr.keys[1].key_id, "C3FD6626A3718E63");
     assert_ne!(def_kr.keys[1].key_id, TORI_ED25519_KEY_ID);
-    assert_eq!(def_kr.keys[1].purpose, SigningKeyPurpose::ExternalToolsManifest);
+    assert_eq!(
+        def_kr.keys[1].purpose,
+        SigningKeyPurpose::ExternalToolsManifest
+    );
     assert_eq!(def_kr.keys[1].status, TrustedKeyStatus::Active);
     assert_eq!(
         extract_minisign_key_id_hex(&def_kr.keys[1].pubkey_b64).as_deref(),
@@ -836,7 +887,10 @@ async fn test_gate33_tampered_missing_artifact_downgrade_and_prod_keyring_defaul
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b1.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b1)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b1)),
+        );
         r.insert(
             "/ffmpeg.zip".into(),
             MockResponse {
@@ -883,10 +937,17 @@ async fn test_gate33_tampered_missing_artifact_downgrade_and_prod_keyring_defaul
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b_down.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b_down)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b_down)),
+        );
     }
     let snap_down = mgr.check_for_updates(true).await.unwrap();
-    let ff_down = snap_down.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
+    let ff_down = snap_down
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
     assert_ne!(
         ff_down.update_status,
         ToolUpdateStatus::UpdateAvailable,
@@ -901,10 +962,17 @@ async fn test_gate33_tampered_missing_artifact_downgrade_and_prod_keyring_defaul
     {
         let mut r = routes.lock().await;
         r.insert("/tools-manifest.json".into(), json_ok(b_rb.clone()));
-        r.insert("/tools-manifest.json.sig".into(), text_ok(key.sign_b64(&b_rb)));
+        r.insert(
+            "/tools-manifest.json.sig".into(),
+            text_ok(key.sign_b64(&b_rb)),
+        );
     }
     let snap_rb = mgr.check_for_updates(true).await.unwrap();
-    let ff_rb = snap_rb.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
+    let ff_rb = snap_rb
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
     assert_eq!(
         ff_rb.update_status,
         ToolUpdateStatus::UpdateAvailable,
@@ -1093,7 +1161,8 @@ async fn test_gate33_1_stage1_dual_key_and_unauthorized_trust_escalation_rejecti
             text_ok(dedicated_key.sign_b64(&m_rev0_bytes)),
         );
     }
-    let rev0_res = fetch_signed_tools_manifest(&cfg, &ManifestAntiReplayState::default(), now).await;
+    let rev0_res =
+        fetch_signed_tools_manifest(&cfg, &ManifestAntiReplayState::default(), now).await;
     assert!(
         matches!(rev0_res, ManifestFetchOutcome::RejectedSecurity(ref e) if e.contains("manifest_revision >= 1")),
         "Schema v2 manifest_revision=0 must be rejected, got {:?}",
@@ -1173,7 +1242,8 @@ async fn test_gate33_3_compromise_recovery_independence_and_platform_bounds() {
             text_ok(compromised_ded.sign_b64(&m_bad_bytes)),
         );
     }
-    let res_comp = fetch_signed_tools_manifest(&cfg, &ManifestAntiReplayState::default(), now).await;
+    let res_comp =
+        fetch_signed_tools_manifest(&cfg, &ManifestAntiReplayState::default(), now).await;
     assert!(
         matches!(res_comp, ManifestFetchOutcome::RejectedSecurity(ref e) if e.contains("revoked")),
         "Compromised key must remain unconditionally rejected, got {:?}",
@@ -1221,9 +1291,14 @@ async fn test_gate33_3_compromise_recovery_independence_and_platform_bounds() {
             text_ok(replacement_ded.sign_b64(&m_wp_bytes)),
         );
     }
-    let mgr = ExternalToolsManager::with_config(db.clone(), tmp.path().to_path_buf(), cfg.clone()).unwrap();
+    let mgr = ExternalToolsManager::with_config(db.clone(), tmp.path().to_path_buf(), cfg.clone())
+        .unwrap();
     let snap_wp = mgr.check_for_updates(true).await.unwrap();
-    let ff_wp = snap_wp.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
+    let ff_wp = snap_wp
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
     assert_ne!(
         ff_wp.update_status,
         ToolUpdateStatus::UpdateAvailable,
@@ -1243,7 +1318,11 @@ async fn test_gate33_3_compromise_recovery_independence_and_platform_bounds() {
         );
     }
     let snap_wv = mgr.check_for_updates(true).await.unwrap();
-    let ff_wv = snap_wv.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
+    let ff_wv = snap_wv
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
     assert_ne!(
         ff_wv.update_status,
         ToolUpdateStatus::UpdateAvailable,

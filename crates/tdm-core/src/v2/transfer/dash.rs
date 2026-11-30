@@ -241,6 +241,7 @@ impl DashTransferCoordinator {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
 
+        #[allow(clippy::suspicious_open_options)]
         let out_file = Arc::new(Mutex::new(
             tokio::fs::OpenOptions::new()
                 .create(true)

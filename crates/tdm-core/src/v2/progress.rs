@@ -1,6 +1,6 @@
-use std::time::{Duration, Instant};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 use crate::v2::error::{FailureInfo, V2Error};
 use crate::v2::state::{RunId, StageStatus, TaskStage};
@@ -534,7 +534,10 @@ impl ProgressAggregator {
         };
 
         if let Err(e) = event.validate() {
-            panic!("ProgressAggregator produced invalid TaskProgressEventV2: {}", e);
+            panic!(
+                "ProgressAggregator produced invalid TaskProgressEventV2: {}",
+                e
+            );
         }
 
         event

@@ -219,14 +219,19 @@ impl V2Error {
             Self::InvalidRange(msg) => {
                 FailureInfo::new(FailureCategory::HttpResponseFailure, msg, stage)
             }
-            Self::ResourceChanged { field, expected, actual } => {
-                FailureInfo::new(
-                    FailureCategory::ResumeValidatorMismatch,
-                    format!("Resource changed on server: {} expected {} but got {}", field, expected, actual),
-                    stage,
-                )
-                .with_retryable(false)
-            }
+            Self::ResourceChanged {
+                field,
+                expected,
+                actual,
+            } => FailureInfo::new(
+                FailureCategory::ResumeValidatorMismatch,
+                format!(
+                    "Resource changed on server: {} expected {} but got {}",
+                    field, expected, actual
+                ),
+                stage,
+            )
+            .with_retryable(false),
             Self::TransferCancelled | Self::ProcessingCancelled => {
                 FailureInfo::new(FailureCategory::Cancellation, self.to_string(), stage)
                     .with_retryable(false)

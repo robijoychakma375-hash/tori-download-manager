@@ -79,7 +79,11 @@ async fn wait_for_terminal(
 async fn test_01_correct_206_multipart_download() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let data: Arc<Vec<u8>> = Arc::new((0..2 * 1024 * 1024).map(|i| ((i * 7) % 251) as u8).collect());
+    let data: Arc<Vec<u8>> = Arc::new(
+        (0..2 * 1024 * 1024)
+            .map(|i| ((i * 7) % 251) as u8)
+            .collect(),
+    );
     let expected_hash = sha256_bytes(&data);
 
     let cancel = CancellationToken::new();
@@ -143,7 +147,10 @@ async fn test_01_correct_206_multipart_download() {
             .unwrap(),
         JobState::Completed
     );
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_hash);
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_hash
+    );
     cancel.cancel();
 }
 
@@ -155,7 +162,11 @@ async fn test_01_correct_206_multipart_download() {
 async fn test_02_probe_206_full_body_falls_back_to_single_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let data: Arc<Vec<u8>> = Arc::new((0..2 * 1024 * 1024).map(|i| ((i * 13 + 5) % 253) as u8).collect());
+    let data: Arc<Vec<u8>> = Arc::new(
+        (0..2 * 1024 * 1024)
+            .map(|i| ((i * 13 + 5) % 253) as u8)
+            .collect(),
+    );
     let expected_hash = sha256_bytes(&data);
 
     let cancel = CancellationToken::new();
@@ -206,7 +217,10 @@ async fn test_02_probe_206_full_body_falls_back_to_single_stream() {
 
     let job = manager
         .create_download(
-            &format!("http://127.0.0.1:{}/ledger-live-desktop-4.23.0-win-x64.exe", port),
+            &format!(
+                "http://127.0.0.1:{}/ledger-live-desktop-4.23.0-win-x64.exe",
+                port
+            ),
             dir.path(),
         )
         .await
@@ -228,7 +242,10 @@ async fn test_02_probe_206_full_body_falls_back_to_single_stream() {
         "Expected completion, got err={:?}",
         final_job.error_message
     );
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_hash);
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_hash
+    );
     cancel.cancel();
 }
 
@@ -240,7 +257,11 @@ async fn test_02_probe_206_full_body_falls_back_to_single_stream() {
 async fn test_03_chunk_206_mismatched_offset_0_to_full_recovers_via_single_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let data: Arc<Vec<u8>> = Arc::new((0..2 * 1024 * 1024).map(|i| ((i * 19 + 3) % 251) as u8).collect());
+    let data: Arc<Vec<u8>> = Arc::new(
+        (0..2 * 1024 * 1024)
+            .map(|i| ((i * 19 + 3) % 251) as u8)
+            .collect(),
+    );
     let expected_hash = sha256_bytes(&data);
     let non_range_hits = Arc::new(AtomicUsize::new(0));
 
@@ -304,10 +325,16 @@ async fn test_03_chunk_206_mismatched_offset_0_to_full_recovers_via_single_strea
     let manager = DownloadManager::new(db, EventBus::default()).unwrap();
 
     let job = manager
-        .create_download(&format!("http://127.0.0.1:{}/mismatch.exe", port), dir.path())
+        .create_download(
+            &format!("http://127.0.0.1:{}/mismatch.exe", port),
+            dir.path(),
+        )
         .await
         .unwrap();
-    assert!(job.is_resumable, "Initial probe passed so multi-chunk starts");
+    assert!(
+        job.is_resumable,
+        "Initial probe passed so multi-chunk starts"
+    );
     assert!(job.chunk_count >= 2);
 
     manager.start_download(&job.id).unwrap();
@@ -321,8 +348,15 @@ async fn test_03_chunk_206_mismatched_offset_0_to_full_recovers_via_single_strea
         "Multi-chunk 206 offset mismatch MUST recover via single-stream fallback; err={:?}",
         final_job.error_message
     );
-    assert_eq!(non_range_hits.load(Ordering::SeqCst), 1, "Fallback must issue clean full-body GET once");
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_hash);
+    assert_eq!(
+        non_range_hits.load(Ordering::SeqCst),
+        1,
+        "Fallback must issue clean full-body GET once"
+    );
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_hash
+    );
     cancel.cancel();
 }
 
@@ -333,7 +367,11 @@ async fn test_03_chunk_206_mismatched_offset_0_to_full_recovers_via_single_strea
 async fn test_04_ignored_range_200_ok_during_multichunk_recovers_cleanly() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let data: Arc<Vec<u8>> = Arc::new((0..2 * 1024 * 1024).map(|i| ((i * 29 + 11) % 251) as u8).collect());
+    let data: Arc<Vec<u8>> = Arc::new(
+        (0..2 * 1024 * 1024)
+            .map(|i| ((i * 29 + 11) % 251) as u8)
+            .collect(),
+    );
     let expected_hash = sha256_bytes(&data);
 
     let cancel = CancellationToken::new();
@@ -383,7 +421,10 @@ async fn test_04_ignored_range_200_ok_during_multichunk_recovers_cleanly() {
     let manager = DownloadManager::new(db, EventBus::default()).unwrap();
 
     let job = manager
-        .create_download(&format!("http://127.0.0.1:{}/ignored_range.bin", port), dir.path())
+        .create_download(
+            &format!("http://127.0.0.1:{}/ignored_range.bin", port),
+            dir.path(),
+        )
         .await
         .unwrap();
     manager.start_download(&job.id).unwrap();
@@ -391,8 +432,16 @@ async fn test_04_ignored_range_200_ok_during_multichunk_recovers_cleanly() {
         .await
         .unwrap();
     let final_job = manager.get_download(&job.id).unwrap().unwrap();
-    assert_eq!(state, JobState::Completed, "err={:?}", final_job.error_message);
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_hash);
+    assert_eq!(
+        state,
+        JobState::Completed,
+        "err={:?}",
+        final_job.error_message
+    );
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_hash
+    );
     cancel.cancel();
 }
 
@@ -403,7 +452,11 @@ async fn test_04_ignored_range_200_ok_during_multichunk_recovers_cleanly() {
 async fn test_05_missing_or_invalid_content_range_on_206_rejected_and_recovers() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let data: Arc<Vec<u8>> = Arc::new((0..2 * 1024 * 1024).map(|i| ((i * 31 + 7) % 251) as u8).collect());
+    let data: Arc<Vec<u8>> = Arc::new(
+        (0..2 * 1024 * 1024)
+            .map(|i| ((i * 31 + 7) % 251) as u8)
+            .collect(),
+    );
     let expected_hash = sha256_bytes(&data);
     let range_req_count = Arc::new(AtomicUsize::new(0));
 
@@ -481,8 +534,16 @@ async fn test_05_missing_or_invalid_content_range_on_206_rejected_and_recovers()
         .await
         .unwrap();
     let final_job = manager.get_download(&job.id).unwrap().unwrap();
-    assert_eq!(state, JobState::Completed, "err={:?}", final_job.error_message);
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_hash);
+    assert_eq!(
+        state,
+        JobState::Completed,
+        "err={:?}",
+        final_job.error_message
+    );
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_hash
+    );
     cancel.cancel();
 }
 
@@ -493,7 +554,11 @@ async fn test_05_missing_or_invalid_content_range_on_206_rejected_and_recovers()
 async fn test_06_redirect_changing_range_support_recovers_cleanly() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let data: Arc<Vec<u8>> = Arc::new((0..2 * 1024 * 1024).map(|i| ((i * 17 + 1) % 251) as u8).collect());
+    let data: Arc<Vec<u8>> = Arc::new(
+        (0..2 * 1024 * 1024)
+            .map(|i| ((i * 17 + 1) % 251) as u8)
+            .collect(),
+    );
     let expected_hash = sha256_bytes(&data);
     let flip_redirect = Arc::new(AtomicBool::new(false));
 
@@ -566,8 +631,16 @@ async fn test_06_redirect_changing_range_support_recovers_cleanly() {
         .await
         .unwrap();
     let final_job = manager.get_download(&job.id).unwrap().unwrap();
-    assert_eq!(state, JobState::Completed, "err={:?}", final_job.error_message);
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_hash);
+    assert_eq!(
+        state,
+        JobState::Completed,
+        "err={:?}",
+        final_job.error_message
+    );
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_hash
+    );
     cancel.cancel();
 }
 
@@ -581,7 +654,11 @@ async fn test_07_resource_identity_change_shorter_file_truncates_cleanly() {
     let port = listener.local_addr().unwrap().port();
 
     let data_v1: Arc<Vec<u8>> = Arc::new(vec![0xAAu8; 2 * 1024 * 1024]);
-    let data_v2: Arc<Vec<u8>> = Arc::new((0..1200 * 1024).map(|i| ((i * 41 + 9) % 251) as u8).collect());
+    let data_v2: Arc<Vec<u8>> = Arc::new(
+        (0..1200 * 1024)
+            .map(|i| ((i * 41 + 9) % 251) as u8)
+            .collect(),
+    );
     let expected_v2_hash = sha256_bytes(&data_v2);
     let switched = Arc::new(AtomicBool::new(false));
 
@@ -647,7 +724,10 @@ async fn test_07_resource_identity_change_shorter_file_truncates_cleanly() {
     let manager = DownloadManager::new(db, EventBus::default()).unwrap();
 
     let job = manager
-        .create_download(&format!("http://127.0.0.1:{}/evolving.bin", port), dir.path())
+        .create_download(
+            &format!("http://127.0.0.1:{}/evolving.bin", port),
+            dir.path(),
+        )
         .await
         .unwrap();
     assert_eq!(job.total_bytes, Some(2 * 1024 * 1024));
@@ -657,7 +737,12 @@ async fn test_07_resource_identity_change_shorter_file_truncates_cleanly() {
         .await
         .unwrap();
     let final_job = manager.get_download(&job.id).unwrap().unwrap();
-    assert_eq!(state, JobState::Completed, "err={:?}", final_job.error_message);
+    assert_eq!(
+        state,
+        JobState::Completed,
+        "err={:?}",
+        final_job.error_message
+    );
     let target = std::path::Path::new(&job.target_path);
     assert_eq!(fs::metadata(target).unwrap().len(), data_v2.len() as u64);
     assert_eq!(sha256_file(target), expected_v2_hash);
@@ -673,7 +758,11 @@ async fn test_08_etag_last_modified_mismatch_on_206_recovers_consistent_file() {
     let port = listener.local_addr().unwrap().port();
 
     let data_v1: Arc<Vec<u8>> = Arc::new(vec![0x11u8; 2 * 1024 * 1024]);
-    let data_v2: Arc<Vec<u8>> = Arc::new((0..2 * 1024 * 1024).map(|i| ((i * 53 + 2) % 251) as u8).collect());
+    let data_v2: Arc<Vec<u8>> = Arc::new(
+        (0..2 * 1024 * 1024)
+            .map(|i| ((i * 53 + 2) % 251) as u8)
+            .collect(),
+    );
     let expected_v2_hash = sha256_bytes(&data_v2);
     let chunk_calls = Arc::new(AtomicUsize::new(0));
 
@@ -751,7 +840,10 @@ async fn test_08_etag_last_modified_mismatch_on_206_recovers_consistent_file() {
     let manager = DownloadManager::new(db, EventBus::default()).unwrap();
 
     let job = manager
-        .create_download(&format!("http://127.0.0.1:{}/etag_flip.bin", port), dir.path())
+        .create_download(
+            &format!("http://127.0.0.1:{}/etag_flip.bin", port),
+            dir.path(),
+        )
         .await
         .unwrap();
     manager.start_download(&job.id).unwrap();
@@ -759,8 +851,16 @@ async fn test_08_etag_last_modified_mismatch_on_206_recovers_consistent_file() {
         .await
         .unwrap();
     let final_job = manager.get_download(&job.id).unwrap().unwrap();
-    assert_eq!(state, JobState::Completed, "err={:?}", final_job.error_message);
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_v2_hash);
+    assert_eq!(
+        state,
+        JobState::Completed,
+        "err={:?}",
+        final_job.error_message
+    );
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_v2_hash
+    );
     cancel.cancel();
 }
 
@@ -771,7 +871,11 @@ async fn test_08_etag_last_modified_mismatch_on_206_recovers_consistent_file() {
 async fn test_09_connection_interruption_and_retry_completes_accurately() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let data: Arc<Vec<u8>> = Arc::new((0..1024 * 1024).map(|i| ((i * 23 + 4) % 251) as u8).collect());
+    let data: Arc<Vec<u8>> = Arc::new(
+        (0..1024 * 1024)
+            .map(|i| ((i * 23 + 4) % 251) as u8)
+            .collect(),
+    );
     let expected_hash = sha256_bytes(&data);
     let get_attempts = Arc::new(AtomicUsize::new(0));
 
@@ -831,7 +935,10 @@ async fn test_09_connection_interruption_and_retry_completes_accurately() {
     let manager = DownloadManager::new(db, EventBus::default()).unwrap();
 
     let job = manager
-        .create_download(&format!("http://127.0.0.1:{}/drop_midway.bin", port), dir.path())
+        .create_download(
+            &format!("http://127.0.0.1:{}/drop_midway.bin", port),
+            dir.path(),
+        )
         .await
         .unwrap();
     manager.start_download(&job.id).unwrap();
@@ -839,9 +946,17 @@ async fn test_09_connection_interruption_and_retry_completes_accurately() {
         .await
         .unwrap();
     let final_job = manager.get_download(&job.id).unwrap().unwrap();
-    assert_eq!(state, JobState::Completed, "err={:?}", final_job.error_message);
+    assert_eq!(
+        state,
+        JobState::Completed,
+        "err={:?}",
+        final_job.error_message
+    );
     assert!(get_attempts.load(Ordering::SeqCst) >= 2);
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_hash);
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_hash
+    );
     cancel.cancel();
 }
 
@@ -852,7 +967,11 @@ async fn test_09_connection_interruption_and_retry_completes_accurately() {
 async fn test_10_http_416_range_not_satisfiable_recovers_cleanly() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let data: Arc<Vec<u8>> = Arc::new((0..1536 * 1024).map(|i| ((i * 37 + 6) % 251) as u8).collect());
+    let data: Arc<Vec<u8>> = Arc::new(
+        (0..1536 * 1024)
+            .map(|i| ((i * 37 + 6) % 251) as u8)
+            .collect(),
+    );
     let expected_hash = sha256_bytes(&data);
 
     let cancel = CancellationToken::new();
@@ -916,8 +1035,16 @@ async fn test_10_http_416_range_not_satisfiable_recovers_cleanly() {
         .await
         .unwrap();
     let final_job = manager.get_download(&job.id).unwrap().unwrap();
-    assert_eq!(state, JobState::Completed, "err={:?}", final_job.error_message);
-    assert_eq!(sha256_file(std::path::Path::new(&job.target_path)), expected_hash);
+    assert_eq!(
+        state,
+        JobState::Completed,
+        "err={:?}",
+        final_job.error_message
+    );
+    assert_eq!(
+        sha256_file(std::path::Path::new(&job.target_path)),
+        expected_hash
+    );
     cancel.cancel();
 }
 
@@ -983,14 +1110,21 @@ async fn test_11_preserves_unrelated_part_files_and_bounds_broken_server_loop() 
     let manager = DownloadManager::new(db, EventBus::default()).unwrap();
 
     let job = manager
-        .create_download(&format!("http://127.0.0.1:{}/always_broken.bin", port), dir.path())
+        .create_download(
+            &format!("http://127.0.0.1:{}/always_broken.bin", port),
+            dir.path(),
+        )
         .await
         .unwrap();
     manager.start_download(&job.id).unwrap();
     let state = wait_for_terminal(&manager, &job.id, Duration::from_secs(15))
         .await
         .unwrap();
-    assert_eq!(state, JobState::Failed, "Permanently broken server must fail cleanly");
+    assert_eq!(
+        state,
+        JobState::Failed,
+        "Permanently broken server must fail cleanly"
+    );
     assert!(
         total_hits.load(Ordering::SeqCst) <= 20,
         "Requests must be strictly bounded (no infinite retry/fallback loop), saw {}",

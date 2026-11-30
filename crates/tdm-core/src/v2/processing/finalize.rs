@@ -82,7 +82,11 @@ pub mod win_finalize {
     /// Performs same-volume atomic rename with optional replace_existing control.
     /// When `replace_existing` is false, `MoveFileExW` fails atomically if destination already exists,
     /// eliminating TOCTOU filename collision races.
-    pub fn same_volume_rename_ex(from: &Path, to: &Path, replace_existing: bool) -> std::io::Result<()> {
+    pub fn same_volume_rename_ex(
+        from: &Path,
+        to: &Path,
+        replace_existing: bool,
+    ) -> std::io::Result<()> {
         let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
         let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
 
@@ -173,7 +177,11 @@ impl SafeFinalizer {
                     source_path.display(),
                     destination_path.display()
                 );
-                Self::cross_volume_copy_verify_swap(source_path, destination_path, collision_policy)?
+                Self::cross_volume_copy_verify_swap(
+                    source_path,
+                    destination_path,
+                    collision_policy,
+                )?
             };
             info!("Atomically published output -> {}", final_target.display());
             Ok(final_target)
@@ -193,14 +201,16 @@ impl SafeFinalizer {
     ) -> Result<PathBuf, V2Error> {
         match collision_policy {
             CollisionPolicy::Overwrite => {
-                win_finalize::same_volume_rename_ex(source_path, destination_path, true).map_err(|e| {
-                    V2Error::ProcessingError(format!(
-                        "Same-volume atomic MoveFileExW (Overwrite) failed from {} to {}: {}",
-                        source_path.display(),
-                        destination_path.display(),
-                        e
-                    ))
-                })?;
+                win_finalize::same_volume_rename_ex(source_path, destination_path, true).map_err(
+                    |e| {
+                        V2Error::ProcessingError(format!(
+                            "Same-volume atomic MoveFileExW (Overwrite) failed from {} to {}: {}",
+                            source_path.display(),
+                            destination_path.display(),
+                            e
+                        ))
+                    },
+                )?;
                 Ok(destination_path.to_path_buf())
             }
             CollisionPolicy::Fail => {
@@ -242,7 +252,11 @@ impl SafeFinalizer {
                             if is_reparse_point_or_symlink(&candidate) {
                                 continue;
                             }
-                            match win_finalize::same_volume_rename_ex(source_path, &candidate, false) {
+                            match win_finalize::same_volume_rename_ex(
+                                source_path,
+                                &candidate,
+                                false,
+                            ) {
                                 Ok(()) => return Ok(candidate),
                                 Err(err) if is_already_exists_os_error(&err) => continue,
                                 Err(err) => {
@@ -376,19 +390,22 @@ impl SafeFinalizer {
 
         // 3. Same-volume atomic publication of dest_temp to target destination
         #[cfg(windows)]
-        let final_published = match Self::atomic_same_volume_publish(&dest_temp, dst, collision_policy) {
-            Ok(p) => p,
-            Err(e) => {
-                let _ = fs::remove_file(&dest_temp);
-                return Err(e);
-            }
-        };
+        let final_published =
+            match Self::atomic_same_volume_publish(&dest_temp, dst, collision_policy) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = fs::remove_file(&dest_temp);
+                    return Err(e);
+                }
+            };
 
         #[cfg(not(windows))]
         let final_published = {
             if fs::rename(&dest_temp, dst).is_err() {
                 let _ = fs::remove_file(&dest_temp);
-                return Err(V2Error::ProcessingError("Cross volume swap failed".to_string()));
+                return Err(V2Error::ProcessingError(
+                    "Cross volume swap failed".to_string(),
+                ));
             }
             dst.to_path_buf()
         };

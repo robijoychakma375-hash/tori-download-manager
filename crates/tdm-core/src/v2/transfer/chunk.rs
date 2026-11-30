@@ -227,6 +227,19 @@ impl ChunkScheduler {
         }
     }
 
+    /// Handles server returning HTTP 200 for chunk 0 (server ignored Range and sent the full stream).
+    /// Expands chunk 0 to cover the full stream and removes any secondary chunks.
+    pub async fn handle_200_full_stream(&self, written_bytes: u64, is_complete: bool) {
+        let mut guard = self.chunks.lock().await;
+        if let Some(c) = guard.iter_mut().find(|c| c.chunk_index == 0) {
+            c.written_bytes = written_bytes;
+            c.end_byte = c.start_byte.saturating_add(written_bytes).saturating_sub(1);
+            c.is_complete = is_complete;
+        }
+        // Remove any secondary chunks since chunk 0 consumed the full stream from byte 0
+        guard.retain(|c| c.chunk_index == 0);
+    }
+
     /// Evaluates and atomically performs work stealing from a straggling chunk.
     ///
     /// Finds the incomplete chunk with the largest remaining byte budget (>= min_split_size).

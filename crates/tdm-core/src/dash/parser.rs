@@ -1014,7 +1014,9 @@ pub fn resolve_representation_segments(
 
                 let d = entry.d;
                 let count = 1u64.saturating_add(entry.r.max(0) as u64);
-                if media_segments.len().saturating_add(count.min(MAX_DASH_RESOLVED_SEGMENTS as u64) as usize)
+                if media_segments
+                    .len()
+                    .saturating_add(count.min(MAX_DASH_RESOLVED_SEGMENTS as u64) as usize)
                     > MAX_DASH_RESOLVED_SEGMENTS
                     || count > MAX_DASH_RESOLVED_SEGMENTS as u64
                 {

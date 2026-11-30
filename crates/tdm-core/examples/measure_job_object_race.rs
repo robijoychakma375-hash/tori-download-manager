@@ -5,11 +5,15 @@ use tdm_core::v2::processing::supervisor::{ProcessSupervisor, WinJobObject};
 async fn main() {
     println!("=== FFmpeg Process Supervision Microsecond Window Timing ===");
     let mut timings = Vec::new();
-    
+
     let ffmpeg = tdm_core::resolver::discovery::find_ffmpeg()
         .or_else(|| {
             let p = std::path::PathBuf::from("resources/bin/ffmpeg.exe");
-            if p.exists() { Some(p) } else { None }
+            if p.exists() {
+                Some(p)
+            } else {
+                None
+            }
         })
         .expect("ffmpeg must be found");
 
@@ -40,7 +44,10 @@ async fn main() {
 
     println!("Iterations: {}", timings.len());
     println!("Average Command::spawn() time: {} µs", avg_spawn);
-    println!("Average AssignProcessToJobObject() window: {} µs", avg_assign);
+    println!(
+        "Average AssignProcessToJobObject() window: {} µs",
+        avg_assign
+    );
     println!("Min AssignProcessToJobObject() window: {} µs", min_assign);
     println!("Max AssignProcessToJobObject() window: {} µs", max_assign);
     println!("Classification: RACE_MITIGATED_NOT_ELIMINATED");

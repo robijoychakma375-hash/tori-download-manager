@@ -47,6 +47,9 @@ pub struct ServerState {
     pub db: Database,
     pub config: Arc<RwLock<ServerConfig>>,
     pub resolver: Arc<tdm_core::MediaResolver>,
+    pub discovery_limiter: tdm_core::TokenBucketLimiter,
+    pub standard_limiter: tdm_core::TokenBucketLimiter,
+    pub media_limiter: tdm_core::TokenBucketLimiter,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,6 +60,10 @@ pub struct StatusResponse {
     pub authenticated: bool,
     pub port: u16,
     pub engine_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -65,6 +72,10 @@ pub struct PairResponse {
     pub paired: bool,
     pub message: String,
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +103,8 @@ pub struct CreateDownloadResp {
     pub job_id: Option<String>,
     pub filename: Option<String>,
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -405,7 +418,59 @@ async fn security_middleware(
         return resp;
     }
 
-    // 4. Execute downstream handler and append CORS headers to allowed origin
+    // 4. Rate Limiting Enforcement
+    let path = req.uri().path().to_string();
+    let client_key = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|o| o.to_str().ok())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            req.headers()
+                .get("x-tori-token")
+                .and_then(|t| t.to_str().ok())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+
+    let limit_check = if path.starts_with("/api/v1/ping")
+        || path.starts_with("/api/v1/status")
+        || path.starts_with("/api/v1/pair/status")
+    {
+        state.discovery_limiter.check(&client_key)
+    } else if path.starts_with("/api/v1/media/resolve")
+        || path.starts_with("/api/v1/media/playlist/resolve")
+    {
+        state.media_limiter.check(&client_key)
+    } else {
+        state.standard_limiter.check(&client_key)
+    };
+
+    if let Err(retry_after) = limit_check {
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": format!("Rate limit exceeded. Retry after {} seconds.", retry_after),
+                "retry_after": retry_after
+            })),
+        )
+            .into_response();
+        resp.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from_str(&retry_after.to_string())
+                .unwrap_or_else(|_| HeaderValue::from_static("1")),
+        );
+        if let Some(ref origin) = origin_opt {
+            if let Ok(val) = HeaderValue::from_str(origin) {
+                resp.headers_mut()
+                    .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            }
+        }
+        return resp;
+    }
+
+    // 5. Execute downstream handler and append CORS headers to allowed origin
     let mut resp = next.run(req).await;
     if let Some(ref origin) = origin_opt {
         if let Ok(val) = HeaderValue::from_str(origin) {
@@ -446,6 +511,16 @@ async fn handle_status(
         authenticated: auth,
         port,
         engine_active: true,
+        protocol_version: Some(2),
+        capabilities: Some(serde_json::json!({
+            "v2_engine": true,
+            "v2_progress": true,
+            "named_pipe_acl": true,
+            "rate_limiting": true,
+            "stream_muxing": true,
+            "audio_extraction": true,
+            "hls_dash_transcode": true
+        })),
     })
 }
 
@@ -495,6 +570,16 @@ async fn handle_pair(
         paired: true,
         message: "Extension successfully paired with TORI Download Manager".to_string(),
         version: API_VERSION.to_string(),
+        protocol_version: Some(2),
+        capabilities: Some(serde_json::json!({
+            "v2_engine": true,
+            "v2_progress": true,
+            "named_pipe_acl": true,
+            "rate_limiting": true,
+            "stream_muxing": true,
+            "audio_extraction": true,
+            "hls_dash_transcode": true
+        })),
     }))
 }
 
@@ -626,9 +711,9 @@ async fn handle_create_download(
             if let Some(ref thumb) = thumb_owned {
                 let _ = state_clone.db.update_thumbnail_url(&job_id, thumb);
             }
-            if !already_existed && job.state != tdm_core::JobState::Scheduled {
-                let _ = state_clone.manager.start_download(&job_id);
-            } else if already_existed && job.state == tdm_core::JobState::Queued {
+            if (!already_existed && job.state != tdm_core::JobState::Scheduled)
+                || (already_existed && job.state == tdm_core::JobState::Queued)
+            {
                 let _ = state_clone.manager.start_download(&job_id);
             }
         }
@@ -647,12 +732,21 @@ async fn handle_create_download(
 
     match create_res {
         Ok((job, already_existed)) => {
+            let v2_stage = state
+                .db
+                .get_task_v2(&job.id)
+                .ok()
+                .flatten()
+                .map(|t| t.stage.as_str().to_string())
+                .or_else(|| Some("queued".to_string()));
+
             if already_existed {
                 return Ok(Json(CreateDownloadResp {
                     status: "already_exists".to_string(),
                     job_id: Some(job.id),
                     filename: Some(job.filename),
                     state: Some(format!("{:?}", job.state).to_lowercase()),
+                    stage: v2_stage,
                     message: Some("Download already exists in TORI".to_string()),
                 }));
             }
@@ -661,6 +755,7 @@ async fn handle_create_download(
                 job_id: Some(job.id),
                 filename: Some(job.filename),
                 state: Some(format!("{:?}", job.state).to_lowercase()),
+                stage: v2_stage,
                 message: Some(if job.state == tdm_core::JobState::Scheduled {
                     "Download scheduled in TORI".to_string()
                 } else {
@@ -898,18 +993,19 @@ async fn handle_create_media_download(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(raw_url);
 
-    let validated_media_url = match tdm_core::resolver::validate_http_url_syntax(raw_target_media_url) {
-        Ok(u) => u.to_string(),
-        Err(e) => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "status": "error",
-                    "message": e.to_string()
-                })),
-            ));
-        }
-    };
+    let validated_media_url =
+        match tdm_core::resolver::validate_http_url_syntax(raw_target_media_url) {
+            Ok(u) => u.to_string(),
+            Err(e) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "status": "error",
+                        "message": e.to_string()
+                    })),
+                ));
+            }
+        };
 
     let normalized_media_url =
         tdm_core::resolver::pipeline::normalize_platform_media_url(&validated_media_url)
@@ -929,11 +1025,20 @@ async fn handle_create_media_download(
                 && (j.state != tdm_core::JobState::Failed
                     && j.state != tdm_core::JobState::Cancelled)
         }) {
+            let v2_stage = state
+                .db
+                .get_task_v2(&existing.id)
+                .ok()
+                .flatten()
+                .map(|t| t.stage.as_str().to_string())
+                .or_else(|| Some("queued".to_string()));
+
             return Ok(Json(CreateDownloadResp {
                 status: "already_exists".to_string(),
                 job_id: Some(existing.id.clone()),
                 filename: Some(existing.filename.clone()),
                 state: Some(format!("{:?}", existing.state).to_lowercase()),
+                stage: v2_stage,
                 message: Some("Media download already exists in TORI".to_string()),
             }));
         }
@@ -984,11 +1089,20 @@ async fn handle_create_media_download(
                 let _ = state.manager.start_download(&job_id);
             }
 
+            let v2_stage = state
+                .db
+                .get_task_v2(&job_id)
+                .ok()
+                .flatten()
+                .map(|t| t.stage.as_str().to_string())
+                .or_else(|| Some("queued".to_string()));
+
             Ok(Json(CreateDownloadResp {
                 status: "ok".to_string(),
                 job_id: Some(job_id),
                 filename: Some(fname),
                 state: Some(format!("{:?}", job.state).to_lowercase()),
+                stage: v2_stage,
                 message: Some(if job.state == tdm_core::JobState::Scheduled {
                     "Managed media download scheduled in TORI".to_string()
                 } else {
@@ -1285,7 +1399,18 @@ async fn handle_get_download(
     }
 
     match state.manager.get_download(&id) {
-        Ok(Some(job)) => Ok(Json(serde_json::to_value(&job).unwrap_or_default())),
+        Ok(Some(job)) => {
+            let mut val = serde_json::to_value(&job).unwrap_or_default();
+            if let Some(obj) = val.as_object_mut() {
+                if let Ok(Some(task)) = state.db.get_task_v2(&id) {
+                    obj.insert(
+                        "stage".to_string(),
+                        serde_json::Value::String(task.stage.as_str().to_string()),
+                    );
+                }
+            }
+            Ok(Json(val))
+        }
         Ok(None) => Err((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({
@@ -1714,10 +1839,7 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
             "/api/v1/media/playlist/enqueue",
             post(handle_playlist_enqueue),
         )
-        .route(
-            "/api/v1/media/playlist/open",
-            post(handle_open_playlist),
-        )
+        .route("/api/v1/media/playlist/open", post(handle_open_playlist))
         .route("/api/v1/thumbnails/{id}", get(handle_get_thumbnail))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1848,6 +1970,9 @@ pub async fn start_server_with_handle(
         db: db.clone(),
         config: shared_config,
         resolver: Arc::new(tdm_core::MediaResolver::new().with_database(db)),
+        discovery_limiter: tdm_core::TokenBucketLimiter::new(tdm_core::RateLimitConfig::discovery()),
+        standard_limiter: tdm_core::TokenBucketLimiter::new(tdm_core::RateLimitConfig::standard()),
+        media_limiter: tdm_core::TokenBucketLimiter::new(tdm_core::RateLimitConfig::media_resolve()),
     });
 
     let app = build_router(server_state);

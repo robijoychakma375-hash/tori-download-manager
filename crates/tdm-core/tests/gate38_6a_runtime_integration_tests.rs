@@ -13,11 +13,11 @@
 #[path = "support/http_test_server.rs"]
 mod http_test_server;
 
+use chrono::Utc;
+use http_test_server::{HttpTestServer, ServerBehavior};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
-use chrono::Utc;
-use http_test_server::{HttpTestServer, ServerBehavior};
 use tempfile::tempdir;
 
 use tdm_core::db::Database;
@@ -29,9 +29,11 @@ use tdm_core::v2::capabilities::{
     TransferStrategy, VerificationMethod,
 };
 use tdm_core::v2::error::V2Error;
-use tdm_core::v2::format::{FallbackPolicy, FormatSelection, OutputContainer, OutputPlan, OutputProfile};
+use tdm_core::v2::format::{
+    FallbackPolicy, FormatSelection, OutputContainer, OutputPlan, OutputProfile,
+};
 use tdm_core::v2::output::AudioExtractionProfile;
-use tdm_core::v2::plan::{CURRENT_TASK_PLAN_VERSION, RetryPolicy, TaskPlan, TaskPlanDraft};
+use tdm_core::v2::plan::{RetryPolicy, TaskPlan, TaskPlanDraft, CURRENT_TASK_PLAN_VERSION};
 use tdm_core::v2::processing::finalize::SafeFinalizer;
 use tdm_core::v2::processing::supervisor::ProcessSupervisor;
 use tdm_core::v2::source::{SourceIdentity, SourceKind};
@@ -62,7 +64,10 @@ fn create_sample_plan(task_id: &str, source_url: &str, dest_root: &Path) -> Task
             expected_size: ResourceSize::Exact(50_000_000),
             fallback_policy: FallbackPolicy::StrictPrompt,
         },
-        required_tools: vec![ExternalToolRequirement::Ffmpeg, ExternalToolRequirement::Ffprobe],
+        required_tools: vec![
+            ExternalToolRequirement::Ffmpeg,
+            ExternalToolRequirement::Ffprobe,
+        ],
         transfer_strategy: TransferStrategy::HttpMultiChunk,
         output_plan: OutputPlan {
             destination_root: dest_root.to_path_buf(),
@@ -92,9 +97,14 @@ async fn test_gate38_6a_planned_download_persistence_and_retrieval() {
     let db_path = tmp.path().join("test_tdm.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
-    let server = HttpTestServer::start(b"Planned download test payload".to_vec(), ServerBehavior::default()).await;
+    let server = HttpTestServer::start(
+        b"Planned download test payload".to_vec(),
+        ServerBehavior::default(),
+    )
+    .await;
     let plan = create_sample_plan("task-planned-001", &server.url(), tmp.path());
     let job = manager
         .create_download_v2_planned(plan.clone(), None, None, Priority::Normal, Some(8), None)
@@ -145,12 +155,17 @@ async fn test_gate38_6a_direct_download_v2_creates_plan_and_queues() {
     let db_path = tmp.path().join("test_direct_tdm.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let dest_dir = tmp.path().join("downloads");
     fs::create_dir_all(&dest_dir).unwrap();
 
-    let server = HttpTestServer::start(b"Hello world direct v2 payload".to_vec(), ServerBehavior::default()).await;
+    let server = HttpTestServer::start(
+        b"Hello world direct v2 payload".to_vec(),
+        ServerBehavior::default(),
+    )
+    .await;
 
     let job = manager
         .create_download_v2_direct(
@@ -208,7 +223,10 @@ async fn test_gate38_6a_strict_routing_legacy_task() {
         })
         .unwrap();
 
-    assert!(!is_v2, "Historical download row must not be classified as V2");
+    assert!(
+        !is_v2,
+        "Historical download row must not be classified as V2"
+    );
 }
 
 #[tokio::test]
@@ -217,7 +235,8 @@ async fn test_gate38_6a_strict_routing_corrupted_v2_plan_fails_closed() {
     let db_path = tmp.path().join("test_corrupt_v2.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let job_id = "corrupt-v2-001";
     db.with_conn(|conn| {
@@ -231,7 +250,10 @@ async fn test_gate38_6a_strict_routing_corrupted_v2_plan_fails_closed() {
 
     // Starting the download must fail closed
     let start_res = manager.start_download(job_id);
-    assert!(start_res.is_ok(), "start_download initiates asynchronous task");
+    assert!(
+        start_res.is_ok(),
+        "start_download initiates asynchronous task"
+    );
 
     // Wait briefly for asynchronous spawn to execute and fail closed
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -265,12 +287,9 @@ fn test_gate38_6a_safe_finalizer_atomic_auto_rename_no_collision() {
     let staging_file_1 = tmp.path().join("staging_1.part");
     fs::write(&staging_file_1, b"NEW_DATA_1").unwrap();
 
-    let published_1 = SafeFinalizer::publish(
-        &staging_file_1,
-        &existing_file,
-        CollisionPolicy::AutoRename,
-    )
-    .expect("AutoRename first candidate failed");
+    let published_1 =
+        SafeFinalizer::publish(&staging_file_1, &existing_file, CollisionPolicy::AutoRename)
+            .expect("AutoRename first candidate failed");
 
     assert_eq!(
         published_1.file_name().unwrap(),
@@ -292,12 +311,9 @@ fn test_gate38_6a_safe_finalizer_atomic_auto_rename_no_collision() {
     let staging_file_2 = tmp.path().join("staging_2.part");
     fs::write(&staging_file_2, b"NEW_DATA_2").unwrap();
 
-    let published_2 = SafeFinalizer::publish(
-        &staging_file_2,
-        &existing_file,
-        CollisionPolicy::AutoRename,
-    )
-    .expect("AutoRename second candidate failed");
+    let published_2 =
+        SafeFinalizer::publish(&staging_file_2, &existing_file, CollisionPolicy::AutoRename)
+            .expect("AutoRename second candidate failed");
 
     assert_eq!(
         published_2.file_name().unwrap(),
@@ -323,12 +339,8 @@ fn test_gate38_6a_safe_finalizer_collision_fail_rejects() {
     let staging_file = tmp.path().join("staged.part");
     fs::write(&staging_file, b"ATTEMPTED_OVERWRITE").unwrap();
 
-    let err = SafeFinalizer::publish(
-        &staging_file,
-        &existing_file,
-        CollisionPolicy::Fail,
-    )
-    .expect_err("CollisionPolicy::Fail must reject existing destination");
+    let err = SafeFinalizer::publish(&staging_file, &existing_file, CollisionPolicy::Fail)
+        .expect_err("CollisionPolicy::Fail must reject existing destination");
 
     match err {
         V2Error::InvalidDestinationPath(msg) => {
@@ -356,16 +368,24 @@ async fn test_gate38_6a_process_supervisor_containment_and_termination() {
     let mut cmd = tokio::process::Command::new("cmd.exe");
     cmd.args(["/c", "ping 127.0.0.1 -n 10 > nul"]);
 
-    let mut child = supervisor.spawn(&mut cmd).expect("Spawning child under supervisor failed");
+    let mut child = supervisor
+        .spawn(&mut cmd)
+        .expect("Spawning child under supervisor failed");
 
     // Terminate tree via Job Object
     supervisor.terminate_tree().expect("terminate_tree failed");
 
     // Child must exit immediately
     let status = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    assert!(status.is_ok(), "Child did not exit within timeout after terminate_tree");
+    assert!(
+        status.is_ok(),
+        "Child did not exit within timeout after terminate_tree"
+    );
     let exit_status = status.unwrap().expect("child.wait failed");
-    assert!(!exit_status.success(), "Terminated child must not report success");
+    assert!(
+        !exit_status.success(),
+        "Terminated child must not report success"
+    );
 }
 
 #[test]
@@ -387,8 +407,12 @@ fn test_gate38_6a_dual_stream_validation_contract() {
             audio_format_id: Some("140".to_string()),
             video_codec: Some("h264".to_string()),
             audio_codec: Some("aac".to_string()),
-            video_stream_url: Some("https://video.googlevideo.com/videoplayback?id=123".to_string()),
-            audio_stream_url: Some("https://video.googlevideo.com/videoplayback?id=456".to_string()),
+            video_stream_url: Some(
+                "https://video.googlevideo.com/videoplayback?id=123".to_string(),
+            ),
+            audio_stream_url: Some(
+                "https://video.googlevideo.com/videoplayback?id=456".to_string(),
+            ),
             container: OutputContainer::Mp4,
             requires_mux: true,
             requires_transcode: false,
@@ -419,11 +443,16 @@ fn test_gate38_6a_dual_stream_validation_contract() {
     assert!(plan.format_selection().audio_stream_url.is_some());
 
     // Injected invalid file:// scheme in stream URL is strictly rejected
-    draft.format_selection.video_stream_url = Some("file:///C:/Windows/System32/calc.exe".to_string());
+    draft.format_selection.video_stream_url =
+        Some("file:///C:/Windows/System32/calc.exe".to_string());
     let err = TaskPlan::try_new(draft).expect_err("file:// stream URL must be rejected");
     match err {
         V2Error::SecurityPolicyRejected(msg) => {
-            assert!(msg.contains("scheme"), "Error must reject invalid scheme: {}", msg);
+            assert!(
+                msg.contains("scheme"),
+                "Error must reject invalid scheme: {}",
+                msg
+            );
         }
         other => panic!("Expected SecurityPolicyRejected, got {:?}", other),
     }

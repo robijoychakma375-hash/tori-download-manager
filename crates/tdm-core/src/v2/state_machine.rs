@@ -31,7 +31,12 @@ pub fn reconcile_v2_startup_states(conn: &rusqlite::Connection) -> Result<usize,
              WHERE v2_stage IN ('DOWNLOADING', 'RESOLVING', 'DISCOVERING', 'RETRY_WAIT')",
             params![now],
         )
-        .map_err(|e| V2Error::DatabasePersistence(format!("Failed to reconcile active V2 network tasks: {}", e)))?;
+        .map_err(|e| {
+            V2Error::DatabasePersistence(format!(
+                "Failed to reconcile active V2 network tasks: {}",
+                e
+            ))
+        })?;
     total_reconciled += paused_rows;
 
     // 2. Reconcile interrupted processing stages to FAILED
@@ -42,7 +47,9 @@ pub fn reconcile_v2_startup_states(conn: &rusqlite::Connection) -> Result<usize,
     )
     .with_code("E_V2_PROCESSING_INTERRUPTED")
     .with_retryable(true)
-    .with_context("Unfinished media processing/verification step detected during startup reconciliation");
+    .with_context(
+        "Unfinished media processing/verification step detected during startup reconciliation",
+    );
 
     let crash_json = serde_json::to_string(&crash_failure)
         .map_err(|e| V2Error::DatabasePersistence(e.to_string()))?;
@@ -54,7 +61,12 @@ pub fn reconcile_v2_startup_states(conn: &rusqlite::Connection) -> Result<usize,
              WHERE v2_stage IN ('PROCESSING', 'VERIFYING', 'FINALIZING')",
             params![crash_json, now],
         )
-        .map_err(|e| V2Error::DatabasePersistence(format!("Failed to reconcile interrupted V2 processing tasks: {}", e)))?;
+        .map_err(|e| {
+            V2Error::DatabasePersistence(format!(
+                "Failed to reconcile interrupted V2 processing tasks: {}",
+                e
+            ))
+        })?;
     total_reconciled += failed_rows;
 
     Ok(total_reconciled)

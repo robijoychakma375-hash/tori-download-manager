@@ -15,6 +15,8 @@ use tdm_core::v2::isolation::{
     IsolationConfig, IsolationError, PROD_APP_IDENTIFIER, PROD_IPC_PIPE, PROD_SERVER_PORT,
 };
 
+static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Helper to ensure a clean environment for isolation resolution tests.
 fn clear_isolation_env() {
     std::env::remove_var("TORI_QA_PROFILE");
@@ -25,9 +27,15 @@ fn clear_isolation_env() {
     std::env::remove_var("TORI_SERVER_PORT");
 }
 
+fn init_test_env() -> std::sync::MutexGuard<'static, ()> {
+    let guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    clear_isolation_env();
+    guard
+}
+
 #[test]
 fn test_iso_01_production_default_identity_unchanged() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let config = IsolationConfig::resolve().expect("Default production config must resolve");
 
     assert!(!config.is_isolated, "Default config must NOT be isolated");
@@ -46,7 +54,7 @@ fn test_iso_01_production_default_identity_unchanged() {
 
 #[test]
 fn test_iso_02_qa_data_path_isolated() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     let qa_data = temp.path().join("qa_data");
     std::env::set_var("TORI_QA_PROFILE", "test_profile_02");
@@ -56,7 +64,10 @@ fn test_iso_02_qa_data_path_isolated() {
     assert!(config.is_isolated);
     assert_eq!(config.profile_id.as_deref(), Some("test_profile_02"));
     assert_eq!(config.data_dir, qa_data);
-    assert!(config.data_dir.exists(), "QA data directory must be created");
+    assert!(
+        config.data_dir.exists(),
+        "QA data directory must be created"
+    );
 
     // Must be completely separate from production
     assert!(IsolationConfig::assert_not_production_data_dir(&config.data_dir).is_ok());
@@ -66,7 +77,7 @@ fn test_iso_02_qa_data_path_isolated() {
 
 #[test]
 fn test_iso_03_qa_sqlite_path_isolated() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     let qa_data = temp.path().join("qa_db_dir");
     std::env::set_var("TORI_QA_PROFILE", "test_profile_03");
@@ -83,7 +94,7 @@ fn test_iso_03_qa_sqlite_path_isolated() {
 
 #[test]
 fn test_iso_04_qa_webview2_profile_isolated() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     let qa_data = temp.path().join("qa_wv_dir");
     let custom_wv = temp.path().join("custom_webview2");
@@ -103,7 +114,7 @@ fn test_iso_04_qa_webview2_profile_isolated() {
 
 #[test]
 fn test_iso_05_qa_named_pipe_identity_distinct() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     std::env::set_var("TORI_QA_PROFILE", "gate38_7b");
     std::env::set_var("TORI_DATA_DIR", temp.path().join("data"));
@@ -117,7 +128,7 @@ fn test_iso_05_qa_named_pipe_identity_distinct() {
 
 #[test]
 fn test_iso_06_qa_single_instance_identity_distinct() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     std::env::set_var("TORI_QA_PROFILE", "gate38_7b");
     std::env::set_var("TORI_DATA_DIR", temp.path().join("data"));
@@ -139,7 +150,7 @@ fn test_iso_06_qa_single_instance_identity_distinct() {
 
 #[tokio::test]
 async fn test_iso_07_qa_application_does_not_forward_show_window_to_production() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     std::env::set_var("TORI_QA_PROFILE", "isolated_smoke_test_07");
     std::env::set_var("TORI_DATA_DIR", temp.path().join("data"));
@@ -158,7 +169,7 @@ async fn test_iso_07_qa_application_does_not_forward_show_window_to_production()
 
 #[test]
 fn test_iso_08_qa_downloads_remain_inside_synthetic_destination() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     let qa_dl = temp.path().join("qa_downloads");
     std::env::set_var("TORI_DOWNLOADS_DIR", &qa_dl);
@@ -172,7 +183,7 @@ fn test_iso_08_qa_downloads_remain_inside_synthetic_destination() {
 
 #[test]
 fn test_iso_09_qa_local_api_port_does_not_conflict() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     std::env::set_var("TORI_QA_PROFILE", "test_port_09");
     std::env::set_var("TORI_DATA_DIR", temp.path().join("data"));
@@ -186,7 +197,7 @@ fn test_iso_09_qa_local_api_port_does_not_conflict() {
 
 #[test]
 fn test_iso_10_qa_profile_fails_closed_on_production_directory() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     if let Ok(app_data) = std::env::var("APPDATA") {
         let prod_data = PathBuf::from(app_data).join("tori-download-manager");
         std::env::set_var("TORI_QA_PROFILE", "unsafe_profile");
@@ -209,7 +220,7 @@ fn test_iso_10_qa_profile_fails_closed_on_production_directory() {
 
 #[test]
 fn test_iso_11_malformed_qa_profile_name_fails_closed() {
-    clear_isolation_env();
+    let _guard = init_test_env();
     let temp = TempDir::new().unwrap();
     std::env::set_var("TORI_QA_PROFILE", "../malicious/path");
     std::env::set_var("TORI_DATA_DIR", temp.path().join("data"));
@@ -232,6 +243,7 @@ fn test_iso_11_malformed_qa_profile_name_fails_closed() {
 
 #[test]
 fn test_iso_12_production_native_messaging_registry_unchanged() {
+    let _guard = init_test_env();
     #[cfg(windows)]
     {
         use std::process::Command;
@@ -256,11 +268,8 @@ fn test_iso_12_production_native_messaging_registry_unchanged() {
 
 #[tokio::test]
 async fn test_iso_13_two_qa_instances_obey_single_instance_semantics() {
-    clear_isolation_env();
-    let pipe_name = format!(
-        r"\\.\pipe\tori-qa-iso13-test-{}-ipc",
-        std::process::id()
-    );
+    let _guard = init_test_env();
+    let pipe_name = format!(r"\\.\pipe\tori-qa-iso13-test-{}-ipc", std::process::id());
 
     // Primary instance starts server
     let mut server = ServerOptions::new()
@@ -282,7 +291,10 @@ async fn test_iso_13_two_qa_instances_obey_single_instance_semantics() {
         .open(&pipe_name)
         .expect("Secondary QA instance must successfully connect to primary QA instance");
 
-    client.write_all(b"{\"action\":\"show_window\"}").await.unwrap();
+    client
+        .write_all(b"{\"action\":\"show_window\"}")
+        .await
+        .unwrap();
     let mut resp = [0u8; 2];
     client.read_exact(&mut resp).await.unwrap();
     assert_eq!(&resp, b"OK");
@@ -307,11 +319,8 @@ async fn check_prod_pipe_accessible() -> bool {
 
 #[tokio::test]
 async fn test_iso_14_qa_shutdown_does_not_terminate_production() {
-    clear_isolation_env();
-    let qa_pipe_name = format!(
-        r"\\.\pipe\tori-qa-iso14-test-{}-ipc",
-        std::process::id()
-    );
+    let _guard = init_test_env();
+    let qa_pipe_name = format!(r"\\.\pipe\tori-qa-iso14-test-{}-ipc", std::process::id());
 
     // Create and drop QA pipe server
     {
@@ -333,11 +342,8 @@ async fn test_iso_14_qa_shutdown_does_not_terminate_production() {
 
 #[tokio::test]
 async fn test_iso_15_production_and_qa_coexist_safely() {
-    clear_isolation_env();
-    let qa_pipe_name = format!(
-        r"\\.\pipe\tori-qa-iso15-test-{}-ipc",
-        std::process::id()
-    );
+    let _guard = init_test_env();
+    let qa_pipe_name = format!(r"\\.\pipe\tori-qa-iso15-test-{}-ipc", std::process::id());
 
     // Start QA pipe server concurrently with production
     let qa_server = ServerOptions::new()

@@ -1,7 +1,6 @@
 use futures_util::StreamExt;
 use reqwest::header::{
-    HeaderMap, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED,
-    RANGE,
+    HeaderMap, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE,
 };
 use reqwest::Client;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -11,8 +11,7 @@ use crate::db::Database;
 use crate::error::{EngineError, Result};
 use crate::tools::activation::{
     global_tool_coordinator, load_active_manifest_with_recovery, prune_obsolete_versions,
-    write_active_manifest_atomic, ManagedBinarySlot, ManagedFfmpegBundleSlot,
-    ToolUsageCoordinator,
+    write_active_manifest_atomic, ManagedBinarySlot, ManagedFfmpegBundleSlot, ToolUsageCoordinator,
 };
 use crate::tools::health::{verify_staged_ffmpeg_bundle, verify_staged_ytdlp};
 use crate::tools::providers::{
@@ -165,9 +164,7 @@ impl ExternalToolsManager {
             version,
             timestamp: Utc::now(),
         };
-        let _ = self
-            .event_tx
-            .send(ExternalToolsEvent::Notification(evt));
+        let _ = self.event_tx.send(ExternalToolsEvent::Notification(evt));
     }
 
     /// Startup crash recovery:
@@ -182,7 +179,10 @@ impl ExternalToolsManager {
                 &self.layout,
                 "WARN",
                 "STARTUP_RECOVERY",
-                &format!("Cleaned {} leftover staging entries from interrupted update", cleaned),
+                &format!(
+                    "Cleaned {} leftover staging entries from interrupted update",
+                    cleaned
+                ),
             );
         }
 
@@ -252,13 +252,9 @@ impl ExternalToolsManager {
                         active.version
                     ),
                 );
-                manifest.ffmpeg_bundle_active = manifest
-                    .ffmpeg_bundle_rollback
-                    .take()
-                    .filter(|r| {
-                        r.source != "bundled"
-                            && r.ffmpeg_path.exists()
-                            && r.ffprobe_path.exists()
+                manifest.ffmpeg_bundle_active =
+                    manifest.ffmpeg_bundle_rollback.take().filter(|r| {
+                        r.source != "bundled" && r.ffmpeg_path.exists() && r.ffprobe_path.exists()
                     });
                 manifest_changed = true;
                 let _ = store::insert_history_entry(
@@ -287,14 +283,24 @@ impl ExternalToolsManager {
 
         // Ensure baseline rows exist for all 3 tools
         for tool in ToolId::ALL {
-            if store::get_tool_record(&self.db, tool).ok().flatten().is_none() {
+            if store::get_tool_record(&self.db, tool)
+                .ok()
+                .flatten()
+                .is_none()
+            {
                 let rec = ExternalToolRecord::new_default(tool);
                 let _ = store::upsert_tool_record(&self.db, &rec);
             }
         }
 
         // Persist default policy on first run if absent
-        if self.db.get_setting("external_tools_settings").ok().flatten().is_none() {
+        if self
+            .db
+            .get_setting("external_tools_settings")
+            .ok()
+            .flatten()
+            .is_none()
+        {
             let _ = store::save_settings(&self.db, &ExternalToolsSettings::default());
         }
     }
@@ -340,8 +346,8 @@ impl ExternalToolsManager {
                         let rb_valid = rb.binary_path.exists();
                         rec.rollback_available = rb_valid;
                         rec.rollback_version = rb_valid.then(|| rb.version.clone());
-                        rec.rollback_binary_path = rb_valid
-                            .then(|| rb.binary_path.to_string_lossy().to_string());
+                        rec.rollback_binary_path =
+                            rb_valid.then(|| rb.binary_path.to_string_lossy().to_string());
                     } else {
                         rec.rollback_available = false;
                         rec.rollback_version = None;
@@ -453,7 +459,8 @@ impl ExternalToolsManager {
         let settings = self.get_settings();
         let scheduler = store::load_scheduler_state(&self.db);
         let manifest_state = store::load_manifest_state(&self.db);
-        let manifest_status = self.build_manifest_health_summary(&manifest_state, &scheduler, &settings, &tools);
+        let manifest_status =
+            self.build_manifest_health_summary(&manifest_state, &scheduler, &settings, &tools);
         Ok(ExternalToolsSnapshot {
             tools,
             settings,
@@ -473,16 +480,13 @@ impl ExternalToolsManager {
         settings: &ExternalToolsSettings,
         tools: &[ExternalToolRecord],
     ) -> crate::tools::types::ManifestHealthSummary {
-        let verification_status = ms
-            .last_verification_status
-            .clone()
-            .unwrap_or_else(|| {
-                if ms.highest_accepted_revision > 0 {
-                    "verified".to_string()
-                } else {
-                    "not_checked".to_string()
-                }
-            });
+        let verification_status = ms.last_verification_status.clone().unwrap_or_else(|| {
+            if ms.highest_accepted_revision > 0 {
+                "verified".to_string()
+            } else {
+                "not_checked".to_string()
+            }
+        });
 
         let next_scheduled_check_at = if !settings.background_checks_enabled() {
             None
@@ -601,11 +605,11 @@ impl ExternalToolsManager {
 
     fn compute_backoff_secs(consecutive_failures: u32) -> i64 {
         match consecutive_failures {
-            0 | 1 => 15 * 60,        // 15 minutes
-            2 => 60 * 60,            // 1 hour
-            3 => 4 * 60 * 60,        // 4 hours
-            4 => 12 * 60 * 60,       // 12 hours
-            _ => 24 * 60 * 60,       // 24 hours max
+            0 | 1 => 15 * 60,  // 15 minutes
+            2 => 60 * 60,      // 1 hour
+            3 => 4 * 60 * 60,  // 4 hours
+            4 => 12 * 60 * 60, // 12 hours
+            _ => 24 * 60 * 60, // 24 hours max
         }
     }
 
@@ -662,43 +666,52 @@ impl ExternalToolsManager {
         // 1. TORI Ed25519-signed manifest check with anti-replay, expiry, and strict schema validation
         let prior_manifest_state = store::load_manifest_state(&self.db);
         let mut manifest_security_rejection: Option<String> = None;
-        let signed_manifest: Option<ValidatedSignedManifest> =
-            match fetch_signed_tools_manifest(&self.config, &prior_manifest_state, now).await {
-                ManifestFetchOutcome::Available(validated) => {
-                    self.record_accepted_manifest_state(&prior_manifest_state, &validated, now);
-                    Some(validated)
-                }
-                ManifestFetchOutcome::NotConfigured => None,
-                ManifestFetchOutcome::NotPublishedYet => {
-                    self.record_manifest_non_security_status(&prior_manifest_state, "unpublished", None);
-                    append_tools_log(
+        let signed_manifest: Option<ValidatedSignedManifest> = match fetch_signed_tools_manifest(
+            &self.config,
+            &prior_manifest_state,
+            now,
+        )
+        .await
+        {
+            ManifestFetchOutcome::Available(validated) => {
+                self.record_accepted_manifest_state(&prior_manifest_state, &validated, now);
+                Some(validated)
+            }
+            ManifestFetchOutcome::NotConfigured => None,
+            ManifestFetchOutcome::NotPublishedYet => {
+                self.record_manifest_non_security_status(
+                    &prior_manifest_state,
+                    "unpublished",
+                    None,
+                );
+                append_tools_log(
                         &self.layout,
                         "INFO",
                         "SIGNED_MANIFEST_UNPUBLISHED",
                         "Signed tools manifest endpoint returned HTTP 404 (not published yet); using direct verified providers where available",
                     );
-                    None
-                }
-                ManifestFetchOutcome::NetworkUnavailable(reason) => {
-                    self.record_manifest_non_security_status(
-                        &prior_manifest_state,
-                        "network_unavailable",
-                        Some(&reason),
-                    );
-                    append_tools_log(
-                        &self.layout,
-                        "WARN",
-                        "SIGNED_MANIFEST_NETWORK",
-                        &format!("Signed tools manifest temporarily unavailable: {}", reason),
-                    );
-                    None
-                }
-                ManifestFetchOutcome::RejectedSecurity(reason) => {
-                    self.record_manifest_security_rejection(&prior_manifest_state, &reason);
-                    manifest_security_rejection = Some(reason);
-                    None
-                }
-            };
+                None
+            }
+            ManifestFetchOutcome::NetworkUnavailable(reason) => {
+                self.record_manifest_non_security_status(
+                    &prior_manifest_state,
+                    "network_unavailable",
+                    Some(&reason),
+                );
+                append_tools_log(
+                    &self.layout,
+                    "WARN",
+                    "SIGNED_MANIFEST_NETWORK",
+                    &format!("Signed tools manifest temporarily unavailable: {}", reason),
+                );
+                None
+            }
+            ManifestFetchOutcome::RejectedSecurity(reason) => {
+                self.record_manifest_security_rejection(&prior_manifest_state, &reason);
+                manifest_security_rejection = Some(reason);
+                None
+            }
+        };
 
         let mut any_network_failure = false;
         let mut max_retry_after: Option<i64> = None;
@@ -708,12 +721,8 @@ impl ExternalToolsManager {
         // 2. Check yt-dlp (independent pinned OpenPGP publisher verification even if manifest is absent)
         match fetch_ytdlp_candidate(&self.config, signed_manifest.as_ref()).await {
             Ok(candidate) => {
-                let should_auto = self.apply_candidate_discovery(
-                    ToolBundleId::YtDlp,
-                    candidate,
-                    now,
-                    manual,
-                )?;
+                let should_auto =
+                    self.apply_candidate_discovery(ToolBundleId::YtDlp, candidate, now, manual)?;
                 if should_auto {
                     auto_install_targets.push(ToolBundleId::YtDlp);
                 }
@@ -861,12 +870,7 @@ impl ExternalToolsManager {
         next.last_verification_status = Some("rejected_security".to_string());
         next.last_verification_error = Some(reason.to_string());
         let _ = store::save_manifest_state(&self.db, &next);
-        append_tools_log(
-            &self.layout,
-            "ERROR",
-            "MANIFEST_SECURITY_REJECTED",
-            reason,
-        );
+        append_tools_log(&self.layout, "ERROR", "MANIFEST_SECURITY_REJECTED", reason);
         let _ = store::insert_history_entry(
             &self.db,
             "system",
@@ -906,10 +910,11 @@ impl ExternalToolsManager {
 
         let status = match err {
             ProviderFetchError::Untrusted(_) => ToolUpdateStatus::SourceUntrusted,
-            ProviderFetchError::RateLimited { retry_after_secs, .. } => {
+            ProviderFetchError::RateLimited {
+                retry_after_secs, ..
+            } => {
                 *any_network_failure = true;
-                *max_retry_after =
-                    Some(max_retry_after.unwrap_or(0).max(*retry_after_secs as i64));
+                *max_retry_after = Some(max_retry_after.unwrap_or(0).max(*retry_after_secs as i64));
                 *last_check_err = Some(msg.clone());
                 ToolUpdateStatus::UpdateFailed
             }
@@ -998,9 +1003,7 @@ impl ExternalToolsManager {
                     store::upsert_tool_record(&self.db, &r)?;
                 }
             }
-            VersionComparison::Older
-            | VersionComparison::Newer
-            | VersionComparison::Unknown => {
+            VersionComparison::Older | VersionComparison::Newer | VersionComparison::Unknown => {
                 if comparison == VersionComparison::Older {
                     append_tools_log(
                         &self.layout,
@@ -1148,7 +1151,8 @@ impl ExternalToolsManager {
                 None => {
                     let now = Utc::now();
                     let prior = store::load_manifest_state(&self.db);
-                    let signed = match fetch_signed_tools_manifest(&self.config, &prior, now).await {
+                    let signed = match fetch_signed_tools_manifest(&self.config, &prior, now).await
+                    {
                         ManifestFetchOutcome::Available(validated) => {
                             self.record_accepted_manifest_state(&prior, &validated, now);
                             Some(validated)
@@ -1192,7 +1196,11 @@ impl ExternalToolsManager {
                 "Blocked untrusted external tool update: cryptographic signature missing or invalid"
                     .to_string()
             });
-            self.set_bundle_status(bundle, ToolUpdateStatus::SourceUntrusted, Some(reason.clone()));
+            self.set_bundle_status(
+                bundle,
+                ToolUpdateStatus::SourceUntrusted,
+                Some(reason.clone()),
+            );
             let _ = store::insert_history_entry(
                 &self.db,
                 primary_tool.as_str(),
@@ -1245,7 +1253,9 @@ impl ExternalToolsManager {
         }
 
         let expected_sha = candidate.expected_sha256.clone().ok_or_else(|| {
-            EngineError::Other("Trusted update candidate missing required SHA-256 digest".to_string())
+            EngineError::Other(
+                "Trusted update candidate missing required SHA-256 digest".to_string(),
+            )
         })?;
 
         // Manual retry clears quarantine entry for this version
@@ -1259,10 +1269,10 @@ impl ExternalToolsManager {
         }
 
         // Create isolated staging directory for this transaction
-        let tx_dir = self
-            .layout
-            .staging
-            .join(format!("{}_{}", bundle.as_str(), uuid::Uuid::new_v4()));
+        let tx_dir =
+            self.layout
+                .staging
+                .join(format!("{}_{}", bundle.as_str(), uuid::Uuid::new_v4()));
         fs::create_dir_all(&tx_dir)?;
 
         let result = self
@@ -1277,7 +1287,12 @@ impl ExternalToolsManager {
                 &self.layout,
                 "ERROR",
                 "UPDATE_FAILED",
-                &format!("{} -> {}: {}", bundle.display_name(), candidate.version, err_msg),
+                &format!(
+                    "{} -> {}: {}",
+                    bundle.display_name(),
+                    candidate.version,
+                    err_msg
+                ),
             );
             for &t in bundle.tools() {
                 if let Ok(Some(mut r)) = store::get_tool_record(&self.db, t) {
@@ -1334,7 +1349,11 @@ impl ExternalToolsManager {
             downloaded_bytes: 0,
             total_bytes: candidate.expected_size,
             speed_bps: 0,
-            message: Some(format!("Downloading {} {}", bundle.display_name(), candidate.version)),
+            message: Some(format!(
+                "Downloading {} {}",
+                bundle.display_name(),
+                candidate.version
+            )),
         });
 
         let staged_file_name = match candidate.artifact_kind {
@@ -1487,16 +1506,19 @@ impl ExternalToolsManager {
         let settings = self.get_settings();
         let prev_manifest = self.coordinator.snapshot_manifest();
         let previous_slot_for_rollback = prev_manifest.yt_dlp_active.clone().or_else(|| {
-            current_rec.active_binary_path.as_ref().map(|p| ManagedBinarySlot {
-                version: current_rec
-                    .installed_version
-                    .clone()
-                    .unwrap_or_else(|| "bundled".to_string()),
-                binary_path: PathBuf::from(p),
-                sha256: current_rec.artifact_sha256.clone(),
-                source: "bundled".to_string(),
-                activated_at: Utc::now(),
-            })
+            current_rec
+                .active_binary_path
+                .as_ref()
+                .map(|p| ManagedBinarySlot {
+                    version: current_rec
+                        .installed_version
+                        .clone()
+                        .unwrap_or_else(|| "bundled".to_string()),
+                    binary_path: PathBuf::from(p),
+                    sha256: current_rec.artifact_sha256.clone(),
+                    source: "bundled".to_string(),
+                    activated_at: Utc::now(),
+                })
         });
 
         let extra_busy = self.is_bundle_busy_by_jobs(ToolBundleId::YtDlp);
@@ -1523,8 +1545,7 @@ impl ExternalToolsManager {
 
             if let Ok(Some(mut rec)) = store::get_tool_record(&self.db, ToolId::YtDlp) {
                 rec.pending_version = Some(new_slot.version.clone());
-                rec.pending_binary_path =
-                    Some(new_slot.binary_path.to_string_lossy().to_string());
+                rec.pending_binary_path = Some(new_slot.binary_path.to_string_lossy().to_string());
                 rec.update_status = ToolUpdateStatus::PendingActivation;
                 rec.last_error = Some(
                     "yt-dlp is currently in use; verified update will activate automatically when idle."
@@ -1548,7 +1569,10 @@ impl ExternalToolsManager {
                 &self.layout,
                 "INFO",
                 "DEFERRED_IN_USE",
-                &format!("Deferred yt-dlp {} activation while tool is active", new_slot.version),
+                &format!(
+                    "Deferred yt-dlp {} activation while tool is active",
+                    new_slot.version
+                ),
             );
             self.emit_status_changed();
             self.emit_notification(
@@ -1656,7 +1680,10 @@ impl ExternalToolsManager {
                 Some(&candidate.source_name),
                 new_slot.sha256.as_deref(),
                 Some(candidate.trust_level.as_str()),
-                Some(&format!("Automatic rollback after post-switch failure: {}", err)),
+                Some(&format!(
+                    "Automatic rollback after post-switch failure: {}",
+                    err
+                )),
             );
             self.emit_status_changed();
             self.emit_notification(
@@ -1705,7 +1732,10 @@ impl ExternalToolsManager {
             Some(&candidate.source_name),
             new_slot.sha256.as_deref(),
             Some(candidate.trust_level.as_str()),
-            Some(&format!("Successfully updated yt-dlp to {}", new_slot.version)),
+            Some(&format!(
+                "Successfully updated yt-dlp to {}",
+                new_slot.version
+            )),
         );
 
         self.prune_old_tool_versions();
@@ -1713,7 +1743,10 @@ impl ExternalToolsManager {
             &self.layout,
             "INFO",
             "ACTIVATED",
-            &format!("Activated yt-dlp {} at {:?}", new_slot.version, new_slot.binary_path),
+            &format!(
+                "Activated yt-dlp {} at {:?}",
+                new_slot.version, new_slot.binary_path
+            ),
         );
         self.emit_status_changed();
         self.emit_notification(
@@ -1736,32 +1769,41 @@ impl ExternalToolsManager {
         let settings = self.get_settings();
         let prev_manifest = self.coordinator.snapshot_manifest();
 
-        let previous_bundle_for_rollback = prev_manifest.ffmpeg_bundle_active.clone().or_else(|| {
-            let ff = store::get_tool_record(&self.db, ToolId::Ffmpeg).ok().flatten()?;
-            let fp = store::get_tool_record(&self.db, ToolId::Ffprobe).ok().flatten()?;
-            let ff_path = PathBuf::from(ff.active_binary_path?);
-            let fp_path = PathBuf::from(fp.active_binary_path?);
-            Some(ManagedFfmpegBundleSlot {
-                version: ff
-                    .installed_version
-                    .clone()
-                    .unwrap_or_else(|| "bundled".to_string()),
-                ffmpeg_version: ff
-                    .installed_version
-                    .unwrap_or_else(|| "bundled".to_string()),
-                ffprobe_version: fp
-                    .installed_version
-                    .unwrap_or_else(|| "bundled".to_string()),
-                ffmpeg_path: ff_path,
-                ffprobe_path: fp_path,
-                sha256: ff.artifact_sha256,
-                source: "bundled".to_string(),
-                activated_at: Utc::now(),
-            })
-        });
+        let previous_bundle_for_rollback =
+            prev_manifest.ffmpeg_bundle_active.clone().or_else(|| {
+                let ff = store::get_tool_record(&self.db, ToolId::Ffmpeg)
+                    .ok()
+                    .flatten()?;
+                let fp = store::get_tool_record(&self.db, ToolId::Ffprobe)
+                    .ok()
+                    .flatten()?;
+                let ff_path = PathBuf::from(ff.active_binary_path?);
+                let fp_path = PathBuf::from(fp.active_binary_path?);
+                Some(ManagedFfmpegBundleSlot {
+                    version: ff
+                        .installed_version
+                        .clone()
+                        .unwrap_or_else(|| "bundled".to_string()),
+                    ffmpeg_version: ff
+                        .installed_version
+                        .unwrap_or_else(|| "bundled".to_string()),
+                    ffprobe_version: fp
+                        .installed_version
+                        .unwrap_or_else(|| "bundled".to_string()),
+                    ffmpeg_path: ff_path,
+                    ffprobe_path: fp_path,
+                    sha256: ff.artifact_sha256,
+                    source: "bundled".to_string(),
+                    activated_at: Utc::now(),
+                })
+            });
 
         let extra_busy = self.is_bundle_busy_by_jobs(ToolBundleId::FfmpegBundle);
-        self.set_bundle_status(ToolBundleId::FfmpegBundle, ToolUpdateStatus::Installing, None);
+        self.set_bundle_status(
+            ToolBundleId::FfmpegBundle,
+            ToolUpdateStatus::Installing,
+            None,
+        );
 
         let activated = self.coordinator.try_commit_manifest_if_idle(
             ToolBundleId::FfmpegBundle,
@@ -1812,7 +1854,9 @@ impl ExternalToolsManager {
                 Some(&candidate.source_name),
                 new_slot.sha256.as_deref(),
                 Some(candidate.trust_level.as_str()),
-                Some("Deferred FFmpeg & FFprobe bundle activation while media processing is active"),
+                Some(
+                    "Deferred FFmpeg & FFprobe bundle activation while media processing is active",
+                ),
             );
             append_tools_log(
                 &self.layout,
@@ -1941,7 +1985,10 @@ impl ExternalToolsManager {
                 Some(&candidate.source_name),
                 new_slot.sha256.as_deref(),
                 Some(candidate.trust_level.as_str()),
-                Some(&format!("Automatic rollback after FFmpeg post-switch failure: {}", err)),
+                Some(&format!(
+                    "Automatic rollback after FFmpeg post-switch failure: {}",
+                    err
+                )),
             );
             self.emit_status_changed();
             self.emit_notification(
@@ -1970,7 +2017,9 @@ impl ExternalToolsManager {
             rec.available_version = Some(ver.clone());
             rec.active_binary_path = Some(path.to_string_lossy().to_string());
             rec.source = "managed".to_string();
-            rec.artifact_sha256 = compute_file_sha256(path).ok().or_else(|| new_slot.sha256.clone());
+            rec.artifact_sha256 = compute_file_sha256(path)
+                .ok()
+                .or_else(|| new_slot.sha256.clone());
             rec.installed_at = Some(now);
             rec.last_updated_at = Some(now);
             rec.last_successful_version = Some(ver.clone());
@@ -2047,7 +2096,10 @@ impl ExternalToolsManager {
         let mut any_activated = false;
         if self.has_pending_bundle(ToolBundleId::YtDlp) {
             let _g = self.ytdlp_lock.lock().await;
-            if self.try_activate_pending_bundle(ToolBundleId::YtDlp).await? {
+            if self
+                .try_activate_pending_bundle(ToolBundleId::YtDlp)
+                .await?
+            {
                 any_activated = true;
             }
         }
@@ -2096,10 +2148,7 @@ impl ExternalToolsManager {
                     expected_ffmpeg_version: None,
                     expected_ffprobe_version: None,
                 };
-                let before_active = manifest
-                    .yt_dlp_active
-                    .as_ref()
-                    .map(|s| s.version.clone());
+                let before_active = manifest.yt_dlp_active.as_ref().map(|s| s.version.clone());
                 self.commit_or_defer_ytdlp(pending.clone(), &synth_cand, &rec)
                     .await?;
                 let after = self.coordinator.snapshot_manifest();
@@ -2168,7 +2217,9 @@ impl ExternalToolsManager {
         match bundle {
             ToolBundleId::YtDlp => {
                 let rollback_slot = manifest.yt_dlp_rollback.clone().ok_or_else(|| {
-                    EngineError::Other("No previous yt-dlp rollback version is available.".to_string())
+                    EngineError::Other(
+                        "No previous yt-dlp rollback version is available.".to_string(),
+                    )
                 })?;
                 if !rollback_slot.binary_path.exists() {
                     return Err(EngineError::Other(
@@ -2176,10 +2227,7 @@ impl ExternalToolsManager {
                     ));
                 }
 
-                let from_ver = manifest
-                    .yt_dlp_active
-                    .as_ref()
-                    .map(|s| s.version.clone());
+                let from_ver = manifest.yt_dlp_active.as_ref().map(|s| s.version.clone());
                 let extra_busy = self.is_bundle_busy_by_jobs(ToolBundleId::YtDlp);
 
                 let committed = self.coordinator.try_commit_manifest_if_idle(
@@ -2238,7 +2286,10 @@ impl ExternalToolsManager {
                     ToolNotificationKind::ToolRolledBack,
                     ToolId::YtDlp,
                     "yt-dlp Rolled Back",
-                    format!("yt-dlp has been restored to version {}.", rollback_slot.version),
+                    format!(
+                        "yt-dlp has been restored to version {}.",
+                        rollback_slot.version
+                    ),
                     Some(rollback_slot.version),
                 );
             }

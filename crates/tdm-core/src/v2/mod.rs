@@ -84,9 +84,9 @@ pub use planner::{
 };
 pub use processing::{
     win_finalize, AudioExtractSpec, AudioExtractor, DiagnosticBuffer, FFmpegExecutor,
-    FFprobeVerifier, MediaProcessingPipeline, ProcessSupervisor, ProcessingAuditRecorder,
-    ProcessingJobSpec, ProcessingProgress, ProcessingStepRecord, ProbeFormat, ProbeResult,
-    ProbeStream, RemuxSpec, SafeFinalizer, StreamMuxer, WinJobObject,
+    FFprobeVerifier, MediaProcessingPipeline, ProbeFormat, ProbeResult, ProbeStream,
+    ProcessSupervisor, ProcessingAuditRecorder, ProcessingJobSpec, ProcessingProgress,
+    ProcessingStepRecord, RemuxSpec, SafeFinalizer, StreamMuxer, WinJobObject,
     DEFAULT_PROCESSING_TIMEOUT, MAX_STDERR_DIAGNOSTIC_BYTES, MAX_STDERR_DIAGNOSTIC_LINES,
 };
 pub use progress::{

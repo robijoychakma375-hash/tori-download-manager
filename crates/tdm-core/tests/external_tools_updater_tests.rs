@@ -397,9 +397,10 @@ impl MockServer {
                         .and_then(|l| l.split_whitespace().nth(1))
                         .unwrap_or("/");
 
-                    let resp = routes_c.get(path).cloned().unwrap_or_else(|| {
-                        MockResponse::status_only(404, vec![])
-                    });
+                    let resp = routes_c
+                        .get(path)
+                        .cloned()
+                        .unwrap_or_else(|| MockResponse::status_only(404, vec![]));
 
                     if resp.delay_ms > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(resp.delay_ms)).await;
@@ -468,7 +469,11 @@ fn build_real_ffmpeg_zip_bytes() -> Vec<u8> {
                 ("ffmpeg-N-126374/bin/ffmpeg.exe", &ff_bytes, None),
                 ("ffmpeg-N-126374/bin/ffprobe.exe", &fp_bytes, None),
                 ("ffmpeg-N-126374/LICENSE.txt", b"GPLv3", None),
-                ("ffmpeg-N-126374/unexpected.bat", b"@echo should not extract", None),
+                (
+                    "ffmpeg-N-126374/unexpected.bat",
+                    b"@echo should not extract",
+                    None,
+                ),
             ])
         })
         .clone()
@@ -621,7 +626,10 @@ async fn test_01_valid_ytdlp_openpgp_and_ffmpeg_ed25519_bundle_updates_and_rollb
     let ytdlp_sha = hex::encode(Sha256::digest(&real_ytdlp_bytes));
     let sums_body = format!("{}  yt-dlp.exe\n", ytdlp_sha).into_bytes();
     let sig_body = pgp.sign_detached_sha512(&sums_body);
-    routes.insert("/yt-dlp.exe".into(), MockResponse::ok_bytes(real_ytdlp_bytes.clone()));
+    routes.insert(
+        "/yt-dlp.exe".into(),
+        MockResponse::ok_bytes(real_ytdlp_bytes.clone()),
+    );
     routes.insert("/SHA2-256SUMS".into(), MockResponse::ok_bytes(sums_body));
     routes.insert("/SHA2-256SUMS.sig".into(), MockResponse::ok_bytes(sig_body));
     routes.insert(
@@ -716,9 +724,21 @@ async fn test_01_valid_ytdlp_openpgp_and_ffmpeg_ed25519_bundle_updates_and_rollb
 
     // 2. Background automatic check (manual=false) should automatically verify, test, and install ALL 3 tools!
     let updated = mgr.check_for_updates(false).await.unwrap();
-    let yt = updated.tools.iter().find(|t| t.tool_id == ToolId::YtDlp).unwrap();
-    let ff = updated.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
-    let fp = updated.tools.iter().find(|t| t.tool_id == ToolId::Ffprobe).unwrap();
+    let yt = updated
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::YtDlp)
+        .unwrap();
+    let ff = updated
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
+    let fp = updated
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffprobe)
+        .unwrap();
 
     assert_eq!(yt.installed_version.as_deref(), Some("2026.08.19"));
     assert_eq!(yt.update_status, ToolUpdateStatus::Updated);
@@ -761,7 +781,10 @@ async fn test_01_valid_ytdlp_openpgp_and_ffmpeg_ed25519_bundle_updates_and_rollb
         }
     }
     assert!(saw_yt_notif, "Expected yt-dlp update notification");
-    assert!(saw_ff_notif, "Expected FFmpeg & FFprobe bundle update notification");
+    assert!(
+        saw_ff_notif,
+        "Expected FFmpeg & FFprobe bundle update notification"
+    );
 
     // 3. Scenario 2: Re-checking now must report UpToDate and emit ZERO notifications!
     let recheck = mgr.check_for_updates(false).await.unwrap();
@@ -774,17 +797,32 @@ async fn test_01_valid_ytdlp_openpgp_and_ffmpeg_ed25519_bundle_updates_and_rollb
             notif_on_uptodate += 1;
         }
     }
-    assert_eq!(notif_on_uptodate, 0, "Must never notify on normal up-to-date checks");
+    assert_eq!(
+        notif_on_uptodate, 0,
+        "Must never notify on normal up-to-date checks"
+    );
 
     // 4. Verify manual rollback restores yt-dlp and atomic FFmpeg+FFprobe back to bundled versions!
     let rb_yt = mgr.rollback_tool(ToolId::YtDlp).await.unwrap();
-    let yt_after = rb_yt.tools.iter().find(|t| t.tool_id == ToolId::YtDlp).unwrap();
+    let yt_after = rb_yt
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::YtDlp)
+        .unwrap();
     assert_eq!(yt_after.installed_version.as_deref(), Some("2025.01.01"));
     assert_eq!(yt_after.update_status, ToolUpdateStatus::RolledBack);
 
     let rb_ff = mgr.rollback_tool(ToolId::Ffprobe).await.unwrap();
-    let ff_after = rb_ff.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
-    let fp_after = rb_ff.tools.iter().find(|t| t.tool_id == ToolId::Ffprobe).unwrap();
+    let ff_after = rb_ff
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
+    let fp_after = rb_ff
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffprobe)
+        .unwrap();
     assert_eq!(
         ff_after.installed_version.as_deref(),
         Some("N-120000-g1111111111-20250101")
@@ -798,10 +836,18 @@ async fn test_01_valid_ytdlp_openpgp_and_ffmpeg_ed25519_bundle_updates_and_rollb
 
     // 5. Verify update history was recorded accurately in SQLite
     let history = mgr.get_update_history(50).unwrap();
-    assert!(history.iter().any(|h| h.tool_id == "yt-dlp" && h.action == "update" && h.status == "updated"));
-    assert!(history.iter().any(|h| h.tool_id == "ffmpeg" && h.action == "update" && h.status == "updated"));
-    assert!(history.iter().any(|h| h.tool_id == "yt-dlp" && h.action == "rollback"));
-    assert!(history.iter().any(|h| h.tool_id == "ffmpeg" && h.action == "rollback"));
+    assert!(history
+        .iter()
+        .any(|h| h.tool_id == "yt-dlp" && h.action == "update" && h.status == "updated"));
+    assert!(history
+        .iter()
+        .any(|h| h.tool_id == "ffmpeg" && h.action == "update" && h.status == "updated"));
+    assert!(history
+        .iter()
+        .any(|h| h.tool_id == "yt-dlp" && h.action == "rollback"));
+    assert!(history
+        .iter()
+        .any(|h| h.tool_id == "ffmpeg" && h.action == "rollback"));
 }
 
 #[tokio::test]
@@ -840,8 +886,16 @@ async fn test_02_untrusted_upstream_ffmpeg_blocked_honestly() {
     let mgr = build_test_manager(data_dir.path(), bundled.path(), cfg);
     let snap = mgr.check_for_updates(false).await.unwrap();
 
-    let ff = snap.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
-    let fp = snap.tools.iter().find(|t| t.tool_id == ToolId::Ffprobe).unwrap();
+    let ff = snap
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
+    let fp = snap
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffprobe)
+        .unwrap();
     assert_eq!(ff.update_status, ToolUpdateStatus::SourceUntrusted);
     assert_eq!(fp.update_status, ToolUpdateStatus::SourceUntrusted);
     assert_eq!(
@@ -853,7 +907,10 @@ async fn test_02_untrusted_upstream_ffmpeg_blocked_honestly() {
     let err = mgr.update_tool(ToolId::Ffmpeg).await;
     assert!(err.is_err(), "Unsigned upstream FFmpeg must never install");
     assert_eq!(
-        mgr.coordinator().resolve_tool(ToolId::Ffmpeg).unwrap().source,
+        mgr.coordinator()
+            .resolve_tool(ToolId::Ffmpeg)
+            .unwrap()
+            .source,
         "bundled"
     );
 }
@@ -925,7 +982,10 @@ async fn test_03_to_06_network_offline_timeout_rate_limit_and_500() {
         cfg.ffmpeg_release_api_url = format!("{}/ffmpeg", srv.base_url);
         let mgr = build_test_manager(data_dir.path(), bundled.path(), cfg);
         let snap = mgr.check_for_updates(true).await.unwrap();
-        let retry_after = snap.scheduler.next_retry_after.expect("Retry-After backoff set");
+        let retry_after = snap
+            .scheduler
+            .next_retry_after
+            .expect("Retry-After backoff set");
         assert!(
             (retry_after - Utc::now()).num_seconds() >= 1700,
             "Backoff must respect Retry-After >= 1800s"
@@ -1003,7 +1063,13 @@ async fn test_07_to_11_integrity_signature_missing_and_malformed_failures() {
         cfg.ytdlp_pgp_fingerprint_hex = pgp.fingerprint_hex.clone();
         let mgr = build_test_manager(data_dir.path(), bundled.path(), cfg);
         assert!(mgr.update_tool(ToolId::YtDlp).await.is_err());
-        assert_eq!(mgr.coordinator().resolve_tool(ToolId::YtDlp).unwrap().source, "bundled");
+        assert_eq!(
+            mgr.coordinator()
+                .resolve_tool(ToolId::YtDlp)
+                .unwrap()
+                .source,
+            "bundled"
+        );
     }
 
     // Scenario 8: Incorrect SHA-256 checksum
@@ -1015,7 +1081,7 @@ async fn test_07_to_11_integrity_signature_missing_and_malformed_failures() {
             "2026.08.19",
             real_ytdlp.clone(),
             pgp,
-            true,  // tamper_checksum!
+            true, // tamper_checksum!
             false,
         );
         drop(asset_srv);
@@ -1023,7 +1089,10 @@ async fn test_07_to_11_integrity_signature_missing_and_malformed_failures() {
         let mut ar = HashMap::new();
         ar.insert("/yt-dlp.exe".into(), routes["/yt-dlp.exe"].clone());
         ar.insert("/SHA2-256SUMS".into(), routes["/SHA2-256SUMS"].clone());
-        ar.insert("/SHA2-256SUMS.sig".into(), routes["/SHA2-256SUMS.sig"].clone());
+        ar.insert(
+            "/SHA2-256SUMS.sig".into(),
+            routes["/SHA2-256SUMS.sig"].clone(),
+        );
         let a_srv = MockServer::start(ar).await;
         let mut api_r = HashMap::new();
         api_r.insert(
@@ -1048,7 +1117,11 @@ async fn test_07_to_11_integrity_signature_missing_and_malformed_failures() {
         cfg.ytdlp_pgp_fingerprint_hex = pgp.fingerprint_hex.clone();
         let mgr = build_test_manager(data_dir.path(), bundled.path(), cfg);
         let err = mgr.update_tool(ToolId::YtDlp).await.unwrap_err();
-        assert!(err.to_string().contains("SHA-256"), "Expected SHA-256 mismatch error: {}", err);
+        assert!(
+            err.to_string().contains("SHA-256"),
+            "Expected SHA-256 mismatch error: {}",
+            err
+        );
     }
 
     // Scenario 9: Invalid OpenPGP signature AND invalid Ed25519 signature
@@ -1087,7 +1160,10 @@ async fn test_07_to_11_integrity_signature_missing_and_malformed_failures() {
     {
         let data_dir = TempDir::new().unwrap();
         let mut routes = HashMap::new();
-        routes.insert("/malformed".into(), MockResponse::ok_bytes(b"{not valid json".to_vec()));
+        routes.insert(
+            "/malformed".into(),
+            MockResponse::ok_bytes(b"{not valid json".to_vec()),
+        );
         routes.insert(
             "/missing-asset".into(),
             MockResponse::ok_json(r#"{"tag_name":"2026.10.26","assets":[]}"#.into()),
@@ -1129,11 +1205,19 @@ async fn test_12_to_15_and_24_validation_health_limits_mismatch_and_zip_security
     // Security: Zip-Slip (../), absolute path, drive letter, symlink, and zip bomb strictly rejected!
     let td = TempDir::new().unwrap();
     let slip_zip = td.path().join("slip.zip");
-    fs::write(&slip_zip, create_zip_bundle(&[("../evil.exe", b"MZ...", None)])).unwrap();
+    fs::write(
+        &slip_zip,
+        create_zip_bundle(&[("../evil.exe", b"MZ...", None)]),
+    )
+    .unwrap();
     assert!(extract_ffmpeg_bundle_zip(&slip_zip, &td.path().join("out1"), 1024 * 1024).is_err());
 
     let drive_zip = td.path().join("drive.zip");
-    fs::write(&drive_zip, create_zip_bundle(&[("C:/Windows/ffmpeg.exe", b"MZ...", None)])).unwrap();
+    fs::write(
+        &drive_zip,
+        create_zip_bundle(&[("C:/Windows/ffmpeg.exe", b"MZ...", None)]),
+    )
+    .unwrap();
     assert!(extract_ffmpeg_bundle_zip(&drive_zip, &td.path().join("out2"), 1024 * 1024).is_err());
 
     let sym_zip = td.path().join("sym.zip");
@@ -1161,7 +1245,10 @@ async fn test_12_to_15_and_24_validation_health_limits_mismatch_and_zip_security
         let sig = pgp.sign_detached_sha512(&sums);
 
         let mut ar = HashMap::new();
-        ar.insert("/yt-dlp.exe".into(), MockResponse::ok_bytes(broken_bytes.clone()));
+        ar.insert(
+            "/yt-dlp.exe".into(),
+            MockResponse::ok_bytes(broken_bytes.clone()),
+        );
         ar.insert("/SHA2-256SUMS".into(), MockResponse::ok_bytes(sums));
         ar.insert("/SHA2-256SUMS.sig".into(), MockResponse::ok_bytes(sig));
         let a_srv = MockServer::start(ar).await;
@@ -1207,7 +1294,10 @@ async fn test_12_to_15_and_24_validation_health_limits_mismatch_and_zip_security
         let sig = pgp.sign_detached_sha512(&sums);
 
         let mut ar = HashMap::new();
-        ar.insert("/yt-dlp.exe".into(), MockResponse::ok_bytes(broken_bytes.clone()));
+        ar.insert(
+            "/yt-dlp.exe".into(),
+            MockResponse::ok_bytes(broken_bytes.clone()),
+        );
         ar.insert("/SHA2-256SUMS".into(), MockResponse::ok_bytes(sums));
         ar.insert("/SHA2-256SUMS.sig".into(), MockResponse::ok_bytes(sig));
         let a_srv = MockServer::start(ar).await;
@@ -1251,7 +1341,10 @@ async fn test_12_to_15_and_24_validation_health_limits_mismatch_and_zip_security
         let bad_sha = hex::encode(Sha256::digest(&bad_zip));
 
         let mut ar = HashMap::new();
-        ar.insert("/mismatch.zip".into(), MockResponse::ok_bytes(bad_zip.clone()));
+        ar.insert(
+            "/mismatch.zip".into(),
+            MockResponse::ok_bytes(bad_zip.clone()),
+        );
         let a_srv = MockServer::start(ar).await;
 
         let manifest = SignedToolsManifest {
@@ -1275,7 +1368,10 @@ async fn test_12_to_15_and_24_validation_health_limits_mismatch_and_zip_security
         let msig = minisign.sign(&mb);
         let mut api_r = HashMap::new();
         api_r.insert("/manifest.json".into(), MockResponse::ok_bytes(mb));
-        api_r.insert("/manifest.json.sig".into(), MockResponse::ok_bytes(msig.into_bytes()));
+        api_r.insert(
+            "/manifest.json.sig".into(),
+            MockResponse::ok_bytes(msig.into_bytes()),
+        );
         let api_srv = MockServer::start(api_r).await;
 
         let mut cfg = ToolsManagerConfig::default();
@@ -1311,7 +1407,10 @@ async fn test_16_to_19_and_27_28_crash_recovery_locks_and_fallback() {
         let manifests_dir = tools_root.join("manifests");
         fs::create_dir_all(&manifests_dir).unwrap();
         // Write valid backup manifest AND corrupted truncated active-tools.json (power loss simulation)
-        let active_dir = tools_root.join("versions").join("yt-dlp").join("2026.08.19");
+        let active_dir = tools_root
+            .join("versions")
+            .join("yt-dlp")
+            .join("2026.08.19");
         fs::create_dir_all(&active_dir).unwrap();
         let active_bin = active_dir.join("yt-dlp.exe");
         fs::copy(bundled_resources_bin().join("yt-dlp.exe"), &active_bin).unwrap();
@@ -1331,11 +1430,22 @@ async fn test_16_to_19_and_27_28_crash_recovery_locks_and_fallback() {
             serde_json::to_vec_pretty(&valid_backup).unwrap(),
         )
         .unwrap();
-        fs::write(manifests_dir.join("active-tools.json"), b"{corrupted truncated").unwrap();
+        fs::write(
+            manifests_dir.join("active-tools.json"),
+            b"{corrupted truncated",
+        )
+        .unwrap();
 
-        let mgr = build_test_manager(data_dir.path(), bundled.path(), ToolsManagerConfig::default());
+        let mgr = build_test_manager(
+            data_dir.path(),
+            bundled.path(),
+            ToolsManagerConfig::default(),
+        );
         // Staging cleaned on startup!
-        assert!(!staging_leftover.exists(), "Interrupted staging dir must be cleaned on startup");
+        assert!(
+            !staging_leftover.exists(),
+            "Interrupted staging dir must be cleaned on startup"
+        );
         // Backup recovered seamlessly!
         let resolved = mgr.coordinator().resolve_tool(ToolId::YtDlp).unwrap();
         assert_eq!(resolved.source, "managed");
@@ -1359,7 +1469,10 @@ async fn test_16_to_19_and_27_28_crash_recovery_locks_and_fallback() {
         let sig = pgp.sign_detached_sha512(&sums);
 
         let mut ar = HashMap::new();
-        ar.insert("/yt-dlp.exe".into(), MockResponse::ok_bytes(real_ytdlp.clone()));
+        ar.insert(
+            "/yt-dlp.exe".into(),
+            MockResponse::ok_bytes(real_ytdlp.clone()),
+        );
         ar.insert("/SHA2-256SUMS".into(), MockResponse::ok_bytes(sums));
         ar.insert("/SHA2-256SUMS.sig".into(), MockResponse::ok_bytes(sig));
         let a_srv = MockServer::start(ar).await;
@@ -1389,7 +1502,10 @@ async fn test_16_to_19_and_27_28_crash_recovery_locks_and_fallback() {
 
         // Because TORI installs into side-by-side versioned directories, an open handle on old exe never causes lock failure!
         let snap = mgr.update_tool(ToolId::YtDlp).await.unwrap();
-        assert_eq!(snap.tools[0].installed_version.as_deref(), Some("2026.08.19"));
+        assert_eq!(
+            snap.tools[0].installed_version.as_deref(),
+            Some("2026.08.19")
+        );
     }
 
     // Scenario 16: Access denied / read-only target version file fails cleanly & preserves existing tool
@@ -1412,7 +1528,10 @@ async fn test_16_to_19_and_27_28_crash_recovery_locks_and_fallback() {
         let sig = pgp.sign_detached_sha512(&sums);
 
         let mut ar = HashMap::new();
-        ar.insert("/yt-dlp.exe".into(), MockResponse::ok_bytes(real_ytdlp.clone()));
+        ar.insert(
+            "/yt-dlp.exe".into(),
+            MockResponse::ok_bytes(real_ytdlp.clone()),
+        );
         ar.insert("/SHA2-256SUMS".into(), MockResponse::ok_bytes(sums));
         ar.insert("/SHA2-256SUMS.sig".into(), MockResponse::ok_bytes(sig));
         let a_srv = MockServer::start(ar).await;
@@ -1441,7 +1560,13 @@ async fn test_16_to_19_and_27_28_crash_recovery_locks_and_fallback() {
         let mgr = build_test_manager(data_dir.path(), bundled.path(), cfg);
 
         assert!(mgr.update_tool(ToolId::YtDlp).await.is_err());
-        assert_eq!(mgr.coordinator().resolve_tool(ToolId::YtDlp).unwrap().source, "bundled");
+        assert_eq!(
+            mgr.coordinator()
+                .resolve_tool(ToolId::YtDlp)
+                .unwrap()
+                .source,
+            "bundled"
+        );
     }
 }
 
@@ -1466,10 +1591,16 @@ async fn test_20_to_23_active_usage_deferral_and_concurrency_guards() {
     let ff_sha = hex::encode(Sha256::digest(&real_ffmpeg_zip));
 
     let mut ar = HashMap::new();
-    ar.insert("/yt-dlp.exe".into(), MockResponse::ok_bytes(real_ytdlp.clone()));
+    ar.insert(
+        "/yt-dlp.exe".into(),
+        MockResponse::ok_bytes(real_ytdlp.clone()),
+    );
     ar.insert("/SHA2-256SUMS".into(), MockResponse::ok_bytes(sums));
     ar.insert("/SHA2-256SUMS.sig".into(), MockResponse::ok_bytes(sig));
-    ar.insert("/ffmpeg.zip".into(), MockResponse::ok_bytes(real_ffmpeg_zip.clone()));
+    ar.insert(
+        "/ffmpeg.zip".into(),
+        MockResponse::ok_bytes(real_ffmpeg_zip.clone()),
+    );
     let a_srv = MockServer::start(ar).await;
 
     let manifest = SignedToolsManifest {
@@ -1508,7 +1639,10 @@ async fn test_20_to_23_active_usage_deferral_and_concurrency_guards() {
     let mut api_r = HashMap::new();
     api_r.insert("/ytdlp".into(), ytdlp_api_resp);
     api_r.insert("/manifest.json".into(), MockResponse::ok_bytes(mb));
-    api_r.insert("/manifest.json.sig".into(), MockResponse::ok_bytes(msig.into_bytes()));
+    api_r.insert(
+        "/manifest.json.sig".into(),
+        MockResponse::ok_bytes(msig.into_bytes()),
+    );
     let api_srv = MockServer::start(api_r).await;
 
     let mut cfg = ToolsManagerConfig::default();
@@ -1559,17 +1693,35 @@ async fn test_20_to_23_active_usage_deferral_and_concurrency_guards() {
         ToolUpdateStatus::PendingActivation
     );
     // Active paths MUST remain the old bundled versions while leases are held!
-    assert_eq!(mgr.coordinator().resolve_tool(ToolId::YtDlp).unwrap().source, "bundled");
-    assert_eq!(mgr.coordinator().resolve_tool(ToolId::Ffmpeg).unwrap().source, "bundled");
+    assert_eq!(
+        mgr.coordinator()
+            .resolve_tool(ToolId::YtDlp)
+            .unwrap()
+            .source,
+        "bundled"
+    );
+    assert_eq!(
+        mgr.coordinator()
+            .resolve_tool(ToolId::Ffmpeg)
+            .unwrap()
+            .source,
+        "bundled"
+    );
 
     // Release active leases (simulating download/mux completion) -> pending updates activate automatically!
     drop(yt_lease);
     drop(ff_lease);
     let activated = mgr.try_activate_pending_updates().await.unwrap();
-    assert!(activated, "Pending updates must activate automatically once leases drop to 0");
+    assert!(
+        activated,
+        "Pending updates must activate automatically once leases drop to 0"
+    );
 
     let final_snap = mgr.get_status_snapshot().unwrap();
-    assert_eq!(final_snap.tools[0].installed_version.as_deref(), Some("2026.08.19"));
+    assert_eq!(
+        final_snap.tools[0].installed_version.as_deref(),
+        Some("2026.08.19")
+    );
     assert_eq!(final_snap.tools[0].update_status, ToolUpdateStatus::Updated);
     assert_eq!(
         final_snap.tools[1].installed_version.as_deref(),
@@ -1596,7 +1748,10 @@ async fn test_25_and_26_auto_rollback_and_quarantined_broken_version_skip() {
     let sig = pgp.sign_detached_sha512(&sums);
 
     let mut ar = HashMap::new();
-    ar.insert("/yt-dlp.exe".into(), MockResponse::ok_bytes(real_ytdlp.clone()));
+    ar.insert(
+        "/yt-dlp.exe".into(),
+        MockResponse::ok_bytes(real_ytdlp.clone()),
+    );
     ar.insert("/SHA2-256SUMS".into(), MockResponse::ok_bytes(sums));
     ar.insert("/SHA2-256SUMS.sig".into(), MockResponse::ok_bytes(sig));
     let a_srv = MockServer::start(ar).await;
@@ -1635,7 +1790,13 @@ async fn test_25_and_26_auto_rollback_and_quarantined_broken_version_skip() {
     assert_eq!(yt.update_status, ToolUpdateStatus::RolledBack);
     assert_eq!(yt.installed_version.as_deref(), Some("2025.01.01"));
     assert!(yt.failed_versions.contains(&"2026.08.19".to_string()));
-    assert_eq!(mgr.coordinator().resolve_tool(ToolId::YtDlp).unwrap().source, "bundled");
+    assert_eq!(
+        mgr.coordinator()
+            .resolve_tool(ToolId::YtDlp)
+            .unwrap()
+            .source,
+        "bundled"
+    );
 
     // Scenario 26: Next automatic check (manual=false) MUST NOT reinstall quarantined "2026.08.19"!
     let dl_hits_before = a_srv.hits.load(Ordering::SeqCst);
@@ -1655,7 +1816,10 @@ async fn test_25_and_26_auto_rollback_and_quarantined_broken_version_skip() {
         after_manual.tools[0].installed_version.as_deref(),
         Some("2026.08.19")
     );
-    assert_eq!(after_manual.tools[0].update_status, ToolUpdateStatus::Updated);
+    assert_eq!(
+        after_manual.tools[0].update_status,
+        ToolUpdateStatus::Updated
+    );
 }
 
 // ============================================================================
@@ -1667,7 +1831,11 @@ async fn test_25_and_26_auto_rollback_and_quarantined_broken_version_skip() {
 async fn test_29_and_30_scheduling_policy_and_security_boundaries() {
     let data_dir = TempDir::new().unwrap();
     let bundled = prepare_old_bundled_dir();
-    let mgr = build_test_manager(data_dir.path(), bundled.path(), ToolsManagerConfig::default());
+    let mgr = build_test_manager(
+        data_dir.path(),
+        bundled.path(),
+        ToolsManagerConfig::default(),
+    );
 
     let now = Utc::now();
     // Fresh install has no last_successful_check_at -> immediately due on startup!
@@ -1716,7 +1884,9 @@ async fn test_29_and_30_scheduling_policy_and_security_boundaries() {
     assert!(validate_trusted_url("http://github.com/yt-dlp/yt-dlp", false).is_err());
     assert!(validate_trusted_url("https://untrusted-mirror.org/yt-dlp.exe", false).is_err());
     assert!(validate_trusted_url("https://user:pass@github.com/a", false).is_err());
-    assert!(parse_and_pin_openpgp_rsa_pubkey(YTDLP_PGP_PUBKEY_ASC, YTDLP_PGP_FINGERPRINT_HEX).is_ok());
+    assert!(
+        parse_and_pin_openpgp_rsa_pubkey(YTDLP_PGP_PUBKEY_ASC, YTDLP_PGP_FINGERPRINT_HEX).is_ok()
+    );
     assert_eq!(
         extract_minisign_key_id_hex(TORI_ED25519_PUBKEY_B64).as_deref(),
         Some(TORI_ED25519_KEY_ID)
@@ -1776,7 +1946,10 @@ async fn test_31_gate32_1_schema_v2_anti_replay_expiry_future_and_emergency_roll
         "/redirect-evil".into(),
         MockResponse::status_only(
             302,
-            vec![("Location".into(), "https://evil.untrusted.example/ffmpeg.zip".into())],
+            vec![(
+                "Location".into(),
+                "https://evil.untrusted.example/ffmpeg.zip".into(),
+            )],
         ),
     );
     let asset_srv = MockServer::start(asset_routes).await;
@@ -1926,36 +2099,96 @@ async fn test_31_gate32_1_schema_v2_anti_replay_expiry_future_and_emergency_roll
     let mut api_r = HashMap::new();
     api_r.insert("/ytdlp".into(), MockResponse::status_only(404, vec![]));
     api_r.insert("/rev2.json".into(), MockResponse::ok_bytes(m_rev2.clone()));
-    api_r.insert("/rev2.json.sig".into(), MockResponse::ok_bytes(s_rev2.into_bytes()));
+    api_r.insert(
+        "/rev2.json.sig".into(),
+        MockResponse::ok_bytes(s_rev2.into_bytes()),
+    );
     api_r.insert("/rev1.json".into(), MockResponse::ok_bytes(m_rev1));
-    api_r.insert("/rev1.json.sig".into(), MockResponse::ok_bytes(s_rev1.into_bytes()));
+    api_r.insert(
+        "/rev1.json.sig".into(),
+        MockResponse::ok_bytes(s_rev1.into_bytes()),
+    );
     api_r.insert("/rev2_mut.json".into(), MockResponse::ok_bytes(m_rev2_mut));
-    api_r.insert("/rev2_mut.json.sig".into(), MockResponse::ok_bytes(s_rev2_mut.into_bytes()));
+    api_r.insert(
+        "/rev2_mut.json.sig".into(),
+        MockResponse::ok_bytes(s_rev2_mut.into_bytes()),
+    );
     api_r.insert("/expired.json".into(), MockResponse::ok_bytes(m_expired));
-    api_r.insert("/expired.json.sig".into(), MockResponse::ok_bytes(s_expired.into_bytes()));
+    api_r.insert(
+        "/expired.json.sig".into(),
+        MockResponse::ok_bytes(s_expired.into_bytes()),
+    );
     api_r.insert("/future.json".into(), MockResponse::ok_bytes(m_future));
-    api_r.insert("/future.json.sig".into(), MockResponse::ok_bytes(s_future.into_bytes()));
-    api_r.insert("/dup.json".into(), MockResponse::ok_bytes(dup_json.into_bytes()));
-    api_r.insert("/dup.json.sig".into(), MockResponse::ok_bytes(s_dup.into_bytes()));
-    api_r.insert("/wrong_kid.json".into(), MockResponse::ok_bytes(m_wrong_kid));
-    api_r.insert("/wrong_kid.json.sig".into(), MockResponse::ok_bytes(s_wrong_kid.into_bytes()));
-    api_r.insert("/bad_schema.json".into(), MockResponse::ok_bytes(m_bad_schema));
-    api_r.insert("/bad_schema.json.sig".into(), MockResponse::ok_bytes(s_bad_schema.into_bytes()));
-    api_r.insert("/missing_sig.json".into(), MockResponse::ok_bytes(m_rev2.clone()));
+    api_r.insert(
+        "/future.json.sig".into(),
+        MockResponse::ok_bytes(s_future.into_bytes()),
+    );
+    api_r.insert(
+        "/dup.json".into(),
+        MockResponse::ok_bytes(dup_json.into_bytes()),
+    );
+    api_r.insert(
+        "/dup.json.sig".into(),
+        MockResponse::ok_bytes(s_dup.into_bytes()),
+    );
+    api_r.insert(
+        "/wrong_kid.json".into(),
+        MockResponse::ok_bytes(m_wrong_kid),
+    );
+    api_r.insert(
+        "/wrong_kid.json.sig".into(),
+        MockResponse::ok_bytes(s_wrong_kid.into_bytes()),
+    );
+    api_r.insert(
+        "/bad_schema.json".into(),
+        MockResponse::ok_bytes(m_bad_schema),
+    );
+    api_r.insert(
+        "/bad_schema.json.sig".into(),
+        MockResponse::ok_bytes(s_bad_schema.into_bytes()),
+    );
+    api_r.insert(
+        "/missing_sig.json".into(),
+        MockResponse::ok_bytes(m_rev2.clone()),
+    );
     api_r.insert("/bad_b64_sig.json".into(), MockResponse::ok_bytes(m_rev2));
-    api_r.insert("/bad_b64_sig.json.sig".into(), MockResponse::ok_bytes(b"!!!not-base64!!!".to_vec()));
+    api_r.insert(
+        "/bad_b64_sig.json.sig".into(),
+        MockResponse::ok_bytes(b"!!!not-base64!!!".to_vec()),
+    );
     api_r.insert("/min_ver.json".into(), MockResponse::ok_bytes(m_min_ver));
-    api_r.insert("/min_ver.json.sig".into(), MockResponse::ok_bytes(s_min_ver.into_bytes()));
+    api_r.insert(
+        "/min_ver.json.sig".into(),
+        MockResponse::ok_bytes(s_min_ver.into_bytes()),
+    );
     api_r.insert("/max_ver.json".into(), MockResponse::ok_bytes(m_max_ver));
-    api_r.insert("/max_ver.json.sig".into(), MockResponse::ok_bytes(s_max_ver.into_bytes()));
+    api_r.insert(
+        "/max_ver.json.sig".into(),
+        MockResponse::ok_bytes(s_max_ver.into_bytes()),
+    );
     api_r.insert("/bad_size.json".into(), MockResponse::ok_bytes(m_bad_size));
-    api_r.insert("/bad_size.json.sig".into(), MockResponse::ok_bytes(s_bad_size.into_bytes()));
+    api_r.insert(
+        "/bad_size.json.sig".into(),
+        MockResponse::ok_bytes(s_bad_size.into_bytes()),
+    );
     api_r.insert("/redir.json".into(), MockResponse::ok_bytes(m_redir));
-    api_r.insert("/redir.json.sig".into(), MockResponse::ok_bytes(s_redir.into_bytes()));
-    api_r.insert("/unauth_down.json".into(), MockResponse::ok_bytes(m_unauth_down));
-    api_r.insert("/unauth_down.json.sig".into(), MockResponse::ok_bytes(s_unauth_down.into_bytes()));
+    api_r.insert(
+        "/redir.json.sig".into(),
+        MockResponse::ok_bytes(s_redir.into_bytes()),
+    );
+    api_r.insert(
+        "/unauth_down.json".into(),
+        MockResponse::ok_bytes(m_unauth_down),
+    );
+    api_r.insert(
+        "/unauth_down.json.sig".into(),
+        MockResponse::ok_bytes(s_unauth_down.into_bytes()),
+    );
     api_r.insert("/auth_rb.json".into(), MockResponse::ok_bytes(m_auth_rb));
-    api_r.insert("/auth_rb.json.sig".into(), MockResponse::ok_bytes(s_auth_rb.into_bytes()));
+    api_r.insert(
+        "/auth_rb.json.sig".into(),
+        MockResponse::ok_bytes(s_auth_rb.into_bytes()),
+    );
     let api_srv = MockServer::start(api_r).await;
 
     let make_mgr = |path: &str| {
@@ -1971,8 +2204,15 @@ async fn test_31_gate32_1_schema_v2_anti_replay_expiry_future_and_emergency_roll
     // Step 1: Valid Schema v2 rev 2 installs cleanly!
     let mgr_ok = make_mgr("/rev2.json");
     let snap = mgr_ok.check_for_updates(false).await.unwrap();
-    let ff = snap.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
-    assert_eq!(ff.installed_version.as_deref(), Some("N-126374-g089a48eb36-20260831"));
+    let ff = snap
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
+    assert_eq!(
+        ff.installed_version.as_deref(),
+        Some("N-126374-g089a48eb36-20260831")
+    );
     assert_eq!(ff.update_status, ToolUpdateStatus::Updated);
 
     let db = Database::open(data_dir.path().join("tdm_storage.sqlite")).unwrap();
@@ -1995,7 +2235,11 @@ async fn test_31_gate32_1_schema_v2_anti_replay_expiry_future_and_emergency_roll
     ] {
         let mgr_bad = make_mgr(route);
         let s = mgr_bad.check_for_updates(false).await.unwrap();
-        let ff_b = s.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
+        let ff_b = s
+            .tools
+            .iter()
+            .find(|t| t.tool_id == ToolId::Ffmpeg)
+            .unwrap();
         assert_eq!(
             ff_b.update_status,
             ToolUpdateStatus::SourceUntrusted,
@@ -2051,7 +2295,11 @@ async fn test_31_gate32_1_schema_v2_anti_replay_expiry_future_and_emergency_roll
     // Step 5: Authorized emergency rollback (rev 8 > rev 7, allow_rollback_to: true) MUST SUCCEED!
     let mgr_rb = make_mgr("/auth_rb.json");
     let snap_rb = mgr_rb.update_tool(ToolId::Ffmpeg).await.unwrap();
-    let ff_rb = snap_rb.tools.iter().find(|t| t.tool_id == ToolId::Ffmpeg).unwrap();
+    let ff_rb = snap_rb
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::Ffmpeg)
+        .unwrap();
     assert_eq!(ff_rb.update_status, ToolUpdateStatus::Updated);
     let final_st = tdm_core::tools::store::load_manifest_state(&db);
     assert_eq!(final_st.highest_accepted_revision, 8);
@@ -2082,9 +2330,18 @@ async fn test_32_gate32_1_missing_ffprobe_corrupt_ffmpeg_and_failed_auto_rollbac
     let sha_valid = hex::encode(Sha256::digest(&zip_valid));
 
     let mut ar = HashMap::new();
-    ar.insert("/missing_fp.zip".into(), MockResponse::ok_bytes(zip_missing_fp.clone()));
-    ar.insert("/corrupt_ff.zip".into(), MockResponse::ok_bytes(zip_corrupt_ff.clone()));
-    ar.insert("/valid.zip".into(), MockResponse::ok_bytes(zip_valid.clone()));
+    ar.insert(
+        "/missing_fp.zip".into(),
+        MockResponse::ok_bytes(zip_missing_fp.clone()),
+    );
+    ar.insert(
+        "/corrupt_ff.zip".into(),
+        MockResponse::ok_bytes(zip_corrupt_ff.clone()),
+    );
+    ar.insert(
+        "/valid.zip".into(),
+        MockResponse::ok_bytes(zip_valid.clone()),
+    );
     let a_srv = MockServer::start(ar).await;
 
     let now = Utc::now();
@@ -2139,13 +2396,25 @@ async fn test_32_gate32_1_missing_ffprobe_corrupt_ffmpeg_and_failed_auto_rollbac
 
     let mut api_r = HashMap::new();
     api_r.insert("/m1.json".into(), MockResponse::ok_bytes(m1));
-    api_r.insert("/m1.json.sig".into(), MockResponse::ok_bytes(s1.into_bytes()));
+    api_r.insert(
+        "/m1.json.sig".into(),
+        MockResponse::ok_bytes(s1.into_bytes()),
+    );
     api_r.insert("/m2.json".into(), MockResponse::ok_bytes(m2));
-    api_r.insert("/m2.json.sig".into(), MockResponse::ok_bytes(s2.into_bytes()));
+    api_r.insert(
+        "/m2.json.sig".into(),
+        MockResponse::ok_bytes(s2.into_bytes()),
+    );
     api_r.insert("/m3.json".into(), MockResponse::ok_bytes(m3));
-    api_r.insert("/m3.json.sig".into(), MockResponse::ok_bytes(s3.into_bytes()));
+    api_r.insert(
+        "/m3.json.sig".into(),
+        MockResponse::ok_bytes(s3.into_bytes()),
+    );
     api_r.insert("/m4.json".into(), MockResponse::ok_bytes(m4));
-    api_r.insert("/m4.json.sig".into(), MockResponse::ok_bytes(s4.into_bytes()));
+    api_r.insert(
+        "/m4.json.sig".into(),
+        MockResponse::ok_bytes(s4.into_bytes()),
+    );
     let api_srv = MockServer::start(api_r).await;
 
     // Test 1: Missing ffprobe.exe inside ZIP rejected cleanly
@@ -2156,8 +2425,18 @@ async fn test_32_gate32_1_missing_ffprobe_corrupt_ffmpeg_and_failed_auto_rollbac
         cfg.tori_manifest_pubkey_b64 = minisign.pubkey_b64.clone();
         let mgr = build_test_manager(td.path(), bundled.path(), cfg);
         let err = mgr.update_tool(ToolId::Ffmpeg).await.unwrap_err();
-        assert!(err.to_string().contains("ffprobe.exe"), "Unexpected error: {}", err);
-        assert_eq!(mgr.coordinator().resolve_tool(ToolId::Ffmpeg).unwrap().source, "bundled");
+        assert!(
+            err.to_string().contains("ffprobe.exe"),
+            "Unexpected error: {}",
+            err
+        );
+        assert_eq!(
+            mgr.coordinator()
+                .resolve_tool(ToolId::Ffmpeg)
+                .unwrap()
+                .source,
+            "bundled"
+        );
     }
 
     // Test 2: Corrupted ffmpeg.exe inside ZIP rejected cleanly
@@ -2168,7 +2447,13 @@ async fn test_32_gate32_1_missing_ffprobe_corrupt_ffmpeg_and_failed_auto_rollbac
         cfg.tori_manifest_pubkey_b64 = minisign.pubkey_b64.clone();
         let mgr = build_test_manager(td.path(), bundled.path(), cfg);
         assert!(mgr.update_tool(ToolId::Ffmpeg).await.is_err());
-        assert_eq!(mgr.coordinator().resolve_tool(ToolId::Ffmpeg).unwrap().source, "bundled");
+        assert_eq!(
+            mgr.coordinator()
+                .resolve_tool(ToolId::Ffmpeg)
+                .unwrap()
+                .source,
+            "bundled"
+        );
     }
 
     // Test 3: Phase 14 Scenario 20 — Failed automatic rollback (previous managed binary deleted before failed switch)
@@ -2180,7 +2465,11 @@ async fn test_32_gate32_1_missing_ffprobe_corrupt_ffmpeg_and_failed_auto_rollbac
         cfg.tori_manifest_pubkey_b64 = minisign.pubkey_b64.clone();
         let mgr1 = build_test_manager(td.path(), bundled.path(), cfg);
         mgr1.update_tool(ToolId::Ffmpeg).await.unwrap();
-        let prev_managed_path = mgr1.coordinator().resolve_tool(ToolId::Ffmpeg).unwrap().path;
+        let prev_managed_path = mgr1
+            .coordinator()
+            .resolve_tool(ToolId::Ffmpeg)
+            .unwrap()
+            .path;
         assert!(prev_managed_path.exists());
 
         // Now start a second update (rev 2 -> N-129150), delete previous managed binary to simulate corrupted rollback target,
@@ -2192,7 +2481,9 @@ async fn test_32_gate32_1_missing_ffprobe_corrupt_ffmpeg_and_failed_auto_rollbac
         fs::remove_file(&prev_managed_path).unwrap();
         mgr2.arm_simulated_post_switch_failure();
         let err = mgr2.update_tool(ToolId::Ffmpeg).await.unwrap_err();
-        assert!(err.to_string().contains("Simulated FFmpeg bundle post-switch"));
+        assert!(err
+            .to_string()
+            .contains("Simulated FFmpeg bundle post-switch"));
 
         // Must cleanly resolve verified bundled fallback for BOTH ffmpeg and ffprobe!
         let resolved_ff = mgr2.coordinator().resolve_tool(ToolId::Ffmpeg).unwrap();

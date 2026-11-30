@@ -6,9 +6,7 @@ use std::process::Command;
 use std::os::windows::process::CommandExt;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::windows::named_pipe::{
-    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
-};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer};
 use tokio_util::sync::CancellationToken;
 
 use tdm_core::{Database, DownloadManager};
@@ -50,7 +48,10 @@ pub fn get_ipc_pipe_name() -> String {
                     hash ^= u64::from(*byte);
                     hash = hash.wrapping_mul(0x100000001b3);
                 }
-                return format!(r"\\.\pipe\tori-qa-dir-{:012x}-ipc", hash & 0x0000_ffff_ffff_ffff);
+                return format!(
+                    r"\\.\pipe\tori-qa-dir-{:012x}-ipc",
+                    hash & 0x0000_ffff_ffff_ffff
+                );
             }
         }
     }
@@ -68,6 +69,29 @@ pub async fn run_ipc_server_on_pipe(
     let mut first_instance = true;
 
     loop {
+        #[cfg(windows)]
+        let server = match crate::pipe_acl::create_secured_named_pipe_server(
+            pipe_name,
+            first_instance,
+            32,
+        ) {
+            Ok(s) => {
+                first_instance = false;
+                s
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[TDM IPC] Failed to create secured Named Pipe instance: {}. Retrying in 500ms...",
+                    e
+                );
+                tokio::select! {
+                    _ = shutdown_token.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => continue,
+                }
+            }
+        };
+
+        #[cfg(not(windows))]
         let server = match ServerOptions::new()
             .first_pipe_instance(first_instance)
             .reject_remote_clients(true)
@@ -79,14 +103,8 @@ pub async fn run_ipc_server_on_pipe(
                 s
             }
             Err(e) => {
-                tracing::warn!(
-                    "[TDM IPC] Failed to create Named Pipe instance: {}. Retrying in 500ms...",
-                    e
-                );
-                tokio::select! {
-                    _ = shutdown_token.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(500)) => continue,
-                }
+                tracing::warn!("[TDM IPC] Failed to create Named Pipe instance: {}", e);
+                break;
             }
         };
 
@@ -352,21 +370,9 @@ pub async fn ensure_engine_running() -> bool {
                 ) -> i32;
             }
             unsafe {
-                let _ = SetHandleInformation(
-                    io::stdin().as_raw_handle() as *mut std::ffi::c_void,
-                    HANDLE_FLAG_INHERIT,
-                    0,
-                );
-                let _ = SetHandleInformation(
-                    io::stdout().as_raw_handle() as *mut std::ffi::c_void,
-                    HANDLE_FLAG_INHERIT,
-                    0,
-                );
-                let _ = SetHandleInformation(
-                    io::stderr().as_raw_handle() as *mut std::ffi::c_void,
-                    HANDLE_FLAG_INHERIT,
-                    0,
-                );
+                let _ = SetHandleInformation(io::stdin().as_raw_handle(), HANDLE_FLAG_INHERIT, 0);
+                let _ = SetHandleInformation(io::stdout().as_raw_handle(), HANDLE_FLAG_INHERIT, 0);
+                let _ = SetHandleInformation(io::stderr().as_raw_handle(), HANDLE_FLAG_INHERIT, 0);
             }
         }
 
@@ -462,10 +468,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_spawn_mutex_serializes_concurrent_callers_per_pipe() {
-        let pipe = format!(
-            r"\\.\pipe\tori-gate35-2-mutex-test-{}",
-            std::process::id()
-        );
+        let pipe = format!(r"\\.\pipe\tori-gate35-2-mutex-test-{}", std::process::id());
         let guard = EngineSpawnMutexGuard::acquire_for_pipe(&pipe, 1000)
             .expect("initial mutex acquisition should succeed");
 
@@ -475,15 +478,24 @@ mod tests {
         })
         .join()
         .unwrap();
-        assert!(!contended, "Concurrent caller must not bypass held spawn mutex");
+        assert!(
+            !contended,
+            "Concurrent caller must not bypass held spawn mutex"
+        );
 
         let other_pipe = format!(r"\\.\pipe\tori-gate35-2-other-{}", std::process::id());
         let other_guard = EngineSpawnMutexGuard::acquire_for_pipe(&other_pipe, 200);
-        assert!(other_guard.is_some(), "Different pipe names must use independent mutexes");
+        assert!(
+            other_guard.is_some(),
+            "Different pipe names must use independent mutexes"
+        );
         drop(other_guard);
 
         drop(guard);
         let reacquired = EngineSpawnMutexGuard::acquire_for_pipe(&pipe, 500);
-        assert!(reacquired.is_some(), "Mutex must be re-acquirable after drop");
+        assert!(
+            reacquired.is_some(),
+            "Mutex must be re-acquirable after drop"
+        );
     }
 }

@@ -33,9 +33,7 @@ struct MockEntry {
     delay_ms_per_chunk: u64,
 }
 
-async fn start_fixture_server(
-    routes: HashMap<String, MockEntry>,
-) -> (u16, CancellationToken) {
+async fn start_fixture_server(routes: HashMap<String, MockEntry>) -> (u16, CancellationToken) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let cancel = CancellationToken::new();
@@ -168,14 +166,21 @@ async fn start_fixture_server(
     (port, cancel)
 }
 
-async fn wait_for_completion(manager: &DownloadManager, job_id: &str, timeout_secs: u64) -> tdm_core::DownloadJob {
+async fn wait_for_completion(
+    manager: &DownloadManager,
+    job_id: &str,
+    timeout_secs: u64,
+) -> tdm_core::DownloadJob {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         if let Some(job) = manager.get_download(job_id).unwrap() {
             match job.state {
                 JobState::Completed => return job,
                 JobState::Failed | JobState::Cancelled => {
-                    panic!("Job {} failed unexpectedly: {:?}", job_id, job.error_message);
+                    panic!(
+                        "Job {} failed unexpectedly: {:?}",
+                        job_id, job.error_message
+                    );
                 }
                 _ => {}
             }
@@ -259,10 +264,19 @@ fn test_gate27_8_category_matrix_and_content_type_safety() {
     // Normal categories preserved
     assert_eq!(DownloadManager::classify_category("track.mp3"), "Music");
     assert_eq!(DownloadManager::classify_category("lossless.flac"), "Music");
-    assert_eq!(DownloadManager::classify_category("bundle.zip"), "Compressed");
-    assert_eq!(DownloadManager::classify_category("archive.7z"), "Compressed");
+    assert_eq!(
+        DownloadManager::classify_category("bundle.zip"),
+        "Compressed"
+    );
+    assert_eq!(
+        DownloadManager::classify_category("archive.7z"),
+        "Compressed"
+    );
     assert_eq!(DownloadManager::classify_category("spec.pdf"), "Documents");
-    assert_eq!(DownloadManager::classify_category("draft.docx"), "Documents");
+    assert_eq!(
+        DownloadManager::classify_category("draft.docx"),
+        "Documents"
+    );
     assert_eq!(DownloadManager::classify_category("setup.exe"), "Programs");
 
     // Content-Type fallback ONLY trusts unambiguous media types without overriding explicit unknown extension
@@ -381,7 +395,9 @@ async fn test_gate27_8_post_probe_classification_and_e2e_routing() {
         MockEntry {
             data: payload_octet_mkv.clone(),
             content_type: "application/octet-stream".to_string(),
-            content_disposition: Some("attachment; filename=\"Octet_Wrapped_Movie.mkv\"".to_string()),
+            content_disposition: Some(
+                "attachment; filename=\"Octet_Wrapped_Movie.mkv\"".to_string(),
+            ),
             redirect_to: None,
             delay_ms_per_chunk: 0,
         },
@@ -444,7 +460,9 @@ async fn test_gate27_8_post_probe_classification_and_e2e_routing() {
         MockEntry {
             data: payload_evil.clone(),
             content_type: "video/x-matroska".to_string(),
-            content_disposition: Some("attachment; filename*=UTF-8''evil%00payload.exe".to_string()),
+            content_disposition: Some(
+                "attachment; filename*=UTF-8''evil%00payload.exe".to_string(),
+            ),
             redirect_to: None,
             delay_ms_per_chunk: 0,
         },
@@ -522,22 +540,120 @@ async fn test_gate27_8_post_probe_classification_and_e2e_routing() {
     // Test cases routed into default Downloads/<Category>
     let cases: Vec<(&str, Option<&str>, Option<&str>, &str, &str, &[u8])> = vec![
         // (path, explicit_dest, suggested_filename, expected_subdir, expected_filename, expected_bytes)
-        ("/direct_movie.mkv", None, None, "Video", "direct_movie.mkv", payload_direct.as_slice()),
-        ("/cd_blob", None, Some("cd_blob"), "Video", "Example_Movie.mkv", payload_cd.as_slice()),
-        ("/redir_entry", None, Some("redir_entry"), "Video", "Signed_Cut_4K.mkv", payload_redir.as_slice()),
-        ("/unicode_cd", None, None, "Video", "Test Film 大型 映画 (2026).mkv", payload_unicode.as_slice()),
-        ("/octet_mkv_blob", None, None, "Video", "Octet_Wrapped_Movie.mkv", payload_octet_mkv.as_slice()),
-        ("/rfc5987_priority", None, Some("rfc5987_priority"), "Video", "Priority_Film_1080p.mkv", payload_rfc5987.as_slice()),
-        ("/unknown_blob", None, None, "Other", "unknown_blob", payload_unknown.as_slice()),
-        ("/raw_matroska_stream", None, None, "Video", "raw_matroska_stream", payload_mime_video.as_slice()),
-        ("/traversal_cd", None, None, "Video", "Traversal_Movie.mkv", payload_evil.as_slice()),
+        (
+            "/direct_movie.mkv",
+            None,
+            None,
+            "Video",
+            "direct_movie.mkv",
+            payload_direct.as_slice(),
+        ),
+        (
+            "/cd_blob",
+            None,
+            Some("cd_blob"),
+            "Video",
+            "Example_Movie.mkv",
+            payload_cd.as_slice(),
+        ),
+        (
+            "/redir_entry",
+            None,
+            Some("redir_entry"),
+            "Video",
+            "Signed_Cut_4K.mkv",
+            payload_redir.as_slice(),
+        ),
+        (
+            "/unicode_cd",
+            None,
+            None,
+            "Video",
+            "Test Film 大型 映画 (2026).mkv",
+            payload_unicode.as_slice(),
+        ),
+        (
+            "/octet_mkv_blob",
+            None,
+            None,
+            "Video",
+            "Octet_Wrapped_Movie.mkv",
+            payload_octet_mkv.as_slice(),
+        ),
+        (
+            "/rfc5987_priority",
+            None,
+            Some("rfc5987_priority"),
+            "Video",
+            "Priority_Film_1080p.mkv",
+            payload_rfc5987.as_slice(),
+        ),
+        (
+            "/unknown_blob",
+            None,
+            None,
+            "Other",
+            "unknown_blob",
+            payload_unknown.as_slice(),
+        ),
+        (
+            "/raw_matroska_stream",
+            None,
+            None,
+            "Video",
+            "raw_matroska_stream",
+            payload_mime_video.as_slice(),
+        ),
+        (
+            "/traversal_cd",
+            None,
+            None,
+            "Video",
+            "Traversal_Movie.mkv",
+            payload_evil.as_slice(),
+        ),
         // NUL header rejected safely -> falls back to safe URL name nul_cd.mkv -> Video/
-        ("/nul_cd.mkv", None, None, "Video", "nul_cd.mkv", payload_evil.as_slice()),
+        (
+            "/nul_cd.mkv",
+            None,
+            None,
+            "Video",
+            "nul_cd.mkv",
+            payload_evil.as_slice(),
+        ),
         // Regression checks
-        ("/media/sample.mp4", None, None, "Video", "sample.mp4", payload_mp4.as_slice()),
-        ("/audio/track.mp3", None, None, "Music", "track.mp3", payload_mp3.as_slice()),
-        ("/archive/bundle.zip", None, None, "Compressed", "bundle.zip", payload_zip.as_slice()),
-        ("/docs/manual.pdf", None, None, "Documents", "manual.pdf", payload_pdf.as_slice()),
+        (
+            "/media/sample.mp4",
+            None,
+            None,
+            "Video",
+            "sample.mp4",
+            payload_mp4.as_slice(),
+        ),
+        (
+            "/audio/track.mp3",
+            None,
+            None,
+            "Music",
+            "track.mp3",
+            payload_mp3.as_slice(),
+        ),
+        (
+            "/archive/bundle.zip",
+            None,
+            None,
+            "Compressed",
+            "bundle.zip",
+            payload_zip.as_slice(),
+        ),
+        (
+            "/docs/manual.pdf",
+            None,
+            None,
+            "Documents",
+            "manual.pdf",
+            payload_pdf.as_slice(),
+        ),
     ];
 
     for (path, explicit_dest, suggested, expected_sub, expected_name, expected_bytes) in cases {
@@ -556,7 +672,11 @@ async fn test_gate27_8_post_probe_classification_and_e2e_routing() {
             .await
             .unwrap_or_else(|e| panic!("create failed for {}: {}", path, e));
         assert!(!already);
-        assert_eq!(job.filename, expected_name, "filename mismatch for {}", path);
+        assert_eq!(
+            job.filename, expected_name,
+            "filename mismatch for {}",
+            path
+        );
 
         let expected_dir = default_dl.join(expected_sub);
         let target_parent = Path::new(&job.target_path).parent().unwrap();
@@ -577,7 +697,12 @@ async fn test_gate27_8_post_probe_classification_and_e2e_routing() {
         manager.start_download(&job.id).unwrap();
         let done = wait_for_completion(&manager, &job.id, 10).await;
         let disk_bytes = std::fs::read(&done.target_path).unwrap();
-        assert_eq!(disk_bytes.len(), expected_bytes.len(), "byte size mismatch for {}", path);
+        assert_eq!(
+            disk_bytes.len(),
+            expected_bytes.len(),
+            "byte size mismatch for {}",
+            path
+        );
         assert_eq!(
             sha256_hex(&disk_bytes),
             sha256_hex(expected_bytes),
@@ -607,7 +732,10 @@ async fn test_gate27_8_post_probe_classification_and_e2e_routing() {
     );
     manager.start_download(&custom_job.id).unwrap();
     let custom_done = wait_for_completion(&manager, &custom_job.id, 10).await;
-    assert_eq!(std::fs::read(&custom_done.target_path).unwrap(), *payload_cd);
+    assert_eq!(
+        std::fs::read(&custom_done.target_path).unwrap(),
+        *payload_cd
+    );
 
     // Malicious explicit destination path traversal must be rejected before creating files
     let bad_dest_res = manager
@@ -723,7 +851,9 @@ async fn test_gate27_8_pause_resume_preserves_resolved_mkv_video_folder() {
     let completed = wait_for_completion(&manager, &job.id, 15).await;
     assert_eq!(
         Path::new(&completed.target_path),
-        expected_video_dir.join("Pause_Resume_Test_Movie.mkv").as_path()
+        expected_video_dir
+            .join("Pause_Resume_Test_Movie.mkv")
+            .as_path()
     );
     assert!(!Path::new(&completed.temp_path).exists());
 
@@ -822,7 +952,10 @@ async fn test_gate27_8_handoff_id_scoped_per_url_across_browsers() {
         )
         .await
         .unwrap();
-    assert!(!existed_b, "Different URL with same browser_dl_1 must create a distinct job");
+    assert!(
+        !existed_b,
+        "Different URL with same browser_dl_1 must create a distinct job"
+    );
     assert_ne!(job_a.id, job_b.id);
     assert_eq!(job_b.filename, "Edge_Second_Movie.mkv");
     assert_eq!(

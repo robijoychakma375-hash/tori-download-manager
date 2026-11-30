@@ -713,7 +713,9 @@ impl ToolsManagerConfig {
         let key_id = self
             .expected_manifest_key_id
             .clone()
-            .or_else(|| crate::tools::trust::extract_minisign_key_id_hex(&self.tori_manifest_pubkey_b64))
+            .or_else(|| {
+                crate::tools::trust::extract_minisign_key_id_hex(&self.tori_manifest_pubkey_b64)
+            })
             .unwrap_or_else(|| "UNKNOWN_KEY_ID".to_string());
         TrustedToolsKeyring::single_dedicated_key(
             key_id,
@@ -726,17 +728,15 @@ impl ToolsManagerConfig {
 impl Default for ToolsManagerConfig {
     fn default() -> Self {
         Self {
-            ytdlp_release_api_url:
-                "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest".to_string(),
+            ytdlp_release_api_url: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+                .to_string(),
             ffmpeg_release_api_url:
                 "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest".to_string(),
             signed_manifest_url: Some(
                 crate::tools::trust::TORI_DEFAULT_TOOLS_MANIFEST_URL.to_string(),
             ),
             tori_manifest_pubkey_b64: crate::tools::trust::TORI_ED25519_PUBKEY_B64.to_string(),
-            expected_manifest_key_id: Some(
-                crate::tools::trust::TORI_ED25519_KEY_ID.to_string(),
-            ),
+            expected_manifest_key_id: Some(crate::tools::trust::TORI_ED25519_KEY_ID.to_string()),
             tools_keyring: None,
             current_tori_version: env!("CARGO_PKG_VERSION").to_string(),
             max_clock_skew_secs: 15 * 60,

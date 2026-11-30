@@ -168,10 +168,7 @@ pub fn load_active_manifest_with_recovery(layout: &ToolsDirLayout) -> (ActiveToo
 }
 
 /// Discovers a TORI-bundled tool binary (sidecar next to executable or repository `resources/bin/`).
-pub fn discover_bundled_tool(
-    tool: ToolId,
-    bundled_override_dir: Option<&Path>,
-) -> Option<PathBuf> {
+pub fn discover_bundled_tool(tool: ToolId, bundled_override_dir: Option<&Path>) -> Option<PathBuf> {
     let exe_name = tool.exe_name();
 
     if let Some(dir) = bundled_override_dir {
@@ -416,7 +413,11 @@ impl ToolUsageCoordinator {
                     if is_healthy_file(&slot.binary_path) {
                         return Some(ResolvedToolBinary {
                             path: slot.binary_path.clone(),
-                            source: if slot.source == "bundled" { "bundled" } else { "rollback" },
+                            source: if slot.source == "bundled" {
+                                "bundled"
+                            } else {
+                                "rollback"
+                            },
                             version_hint: Some(slot.version.clone()),
                             sha256_hint: slot.sha256.clone(),
                         });
@@ -428,7 +429,9 @@ impl ToolUsageCoordinator {
                 if let Some(ref slot) = manifest.ffmpeg_bundle_active {
                     if is_healthy_file(&slot.ffmpeg_path) && is_healthy_file(&slot.ffprobe_path) {
                         let (path, ver) = match tool {
-                            ToolId::Ffmpeg => (slot.ffmpeg_path.clone(), slot.ffmpeg_version.clone()),
+                            ToolId::Ffmpeg => {
+                                (slot.ffmpeg_path.clone(), slot.ffmpeg_version.clone())
+                            }
                             ToolId::Ffprobe => {
                                 (slot.ffprobe_path.clone(), slot.ffprobe_version.clone())
                             }
@@ -445,7 +448,9 @@ impl ToolUsageCoordinator {
                 if let Some(ref slot) = manifest.ffmpeg_bundle_rollback {
                     if is_healthy_file(&slot.ffmpeg_path) && is_healthy_file(&slot.ffprobe_path) {
                         let (path, ver) = match tool {
-                            ToolId::Ffmpeg => (slot.ffmpeg_path.clone(), slot.ffmpeg_version.clone()),
+                            ToolId::Ffmpeg => {
+                                (slot.ffmpeg_path.clone(), slot.ffmpeg_version.clone())
+                            }
                             ToolId::Ffprobe => {
                                 (slot.ffprobe_path.clone(), slot.ffprobe_version.clone())
                             }
@@ -453,7 +458,11 @@ impl ToolUsageCoordinator {
                         };
                         return Some(ResolvedToolBinary {
                             path,
-                            source: if slot.source == "bundled" { "bundled" } else { "rollback" },
+                            source: if slot.source == "bundled" {
+                                "bundled"
+                            } else {
+                                "rollback"
+                            },
                             version_hint: Some(ver),
                             sha256_hint: slot.sha256.clone(),
                         });
@@ -567,17 +576,12 @@ impl Drop for ToolLeaseGuard {
 }
 
 fn is_healthy_file(path: &Path) -> bool {
-    path.exists()
-        && path.is_file()
-        && fs::metadata(path).map(|m| m.len() >= 512).unwrap_or(false)
+    path.exists() && path.is_file() && fs::metadata(path).map(|m| m.len() >= 512).unwrap_or(false)
 }
 
 /// Removes obsolete version directories under `versions/<bundle>/`, strictly preserving
 /// the active version, the rollback version, and any pending version.
-pub fn prune_obsolete_versions(
-    versions_dir: &Path,
-    keep_paths: &[&Path],
-) -> usize {
+pub fn prune_obsolete_versions(versions_dir: &Path, keep_paths: &[&Path]) -> usize {
     let Ok(entries) = fs::read_dir(versions_dir) else {
         return 0;
     };

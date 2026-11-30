@@ -27,11 +27,7 @@ pub fn run_command_with_timeout(
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| {
-        EngineError::Other(format!(
-            "Failed to launch tool '{}': {}",
-            bin.display(),
-            e
-        ))
+        EngineError::Other(format!("Failed to launch tool '{}': {}", bin.display(), e))
     })?;
 
     let start = Instant::now();
@@ -258,11 +254,7 @@ fn extract_ffmpeg_semver(ver: &str) -> Option<Vec<u64>> {
 
 /// Compares `candidate` against `installed`.
 /// Returns `VersionComparison::Newer` ONLY when `candidate` is strictly newer than `installed`.
-pub fn compare_tool_versions(
-    tool: ToolId,
-    installed: &str,
-    candidate: &str,
-) -> VersionComparison {
+pub fn compare_tool_versions(tool: ToolId, installed: &str, candidate: &str) -> VersionComparison {
     let inst = installed.trim();
     let cand = candidate.trim();
     if inst.is_empty() || cand.is_empty() {
@@ -296,8 +288,7 @@ pub fn compare_tool_versions(
             }
 
             // 2. Compare SemVer if both have SemVer release tags (e.g. 8.0.1 vs 8.1)
-            if let (Some(sa), Some(sb)) =
-                (extract_ffmpeg_semver(inst), extract_ffmpeg_semver(cand))
+            if let (Some(sa), Some(sb)) = (extract_ffmpeg_semver(inst), extract_ffmpeg_semver(cand))
             {
                 return match compare_numeric_tuples(&sb, &sa) {
                     std::cmp::Ordering::Greater => VersionComparison::Newer,
@@ -307,8 +298,7 @@ pub fn compare_tool_versions(
             }
 
             // 3. Compare YYYYMMDD build dates (e.g. N-126374-...-20260831 vs autobuild-2026-11-20-12-55)
-            if let (Some(da), Some(db)) =
-                (extract_yyyymmdd_date(inst), extract_yyyymmdd_date(cand))
+            if let (Some(da), Some(db)) = (extract_yyyymmdd_date(inst), extract_yyyymmdd_date(cand))
             {
                 return match db.cmp(&da) {
                     std::cmp::Ordering::Greater => VersionComparison::Newer,
@@ -346,7 +336,9 @@ pub fn ffmpeg_ffprobe_versions_compatible(ffmpeg_ver: &str, ffprobe_ver: &str) -
 pub fn sanitize_version_dir_name(version: &str) -> Result<String> {
     let trimmed = version.trim();
     if trimmed.is_empty() || trimmed.len() > 96 {
-        return Err(EngineError::Other("Invalid tool version string".to_string()));
+        return Err(EngineError::Other(
+            "Invalid tool version string".to_string(),
+        ));
     }
     let mut out = String::with_capacity(trimmed.len());
     for ch in trimmed.chars() {

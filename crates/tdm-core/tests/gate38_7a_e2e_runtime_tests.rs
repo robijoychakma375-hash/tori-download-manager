@@ -21,12 +21,12 @@ mod http_test_server;
 #[path = "support/media_fixtures.rs"]
 mod media_fixtures;
 
+use chrono::Utc;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use chrono::Utc;
-use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use tokio::time::sleep;
 
@@ -40,9 +40,11 @@ use tdm_core::v2::capabilities::{
     CollisionPolicy, ExternalToolRequirement, ProcessingStepKind, ResourceSize, ResumeCapability,
     TransferStrategy, VerificationMethod,
 };
-use tdm_core::v2::format::{FallbackPolicy, FormatSelection, OutputContainer, OutputPlan, OutputProfile};
+use tdm_core::v2::format::{
+    FallbackPolicy, FormatSelection, OutputContainer, OutputPlan, OutputProfile,
+};
 use tdm_core::v2::output::AudioExtractionProfile;
-use tdm_core::v2::plan::{CURRENT_TASK_PLAN_VERSION, RetryPolicy, TaskPlan, TaskPlanDraft};
+use tdm_core::v2::plan::{RetryPolicy, TaskPlan, TaskPlanDraft, CURRENT_TASK_PLAN_VERSION};
 use tdm_core::v2::processing::probe::FFprobeVerifier;
 use tdm_core::v2::source::{SourceIdentity, SourceKind};
 use tdm_core::v2::state::TaskStage;
@@ -67,7 +69,8 @@ async fn test_gate38_7a_e2e_01_valid_direct_http_completes_and_verifies_sha256()
     let db_path = tmp.path().join("e2e_01.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let dest_dir = tmp.path().join("downloads");
     fs::create_dir_all(&dest_dir).unwrap();
@@ -96,7 +99,9 @@ async fn test_gate38_7a_e2e_01_valid_direct_http_completes_and_verifies_sha256()
     assert_eq!(job.state, JobState::Queued);
 
     // Call real application-level start_download entrypoint!
-    manager.start_download(&job.id).expect("start_download failed");
+    manager
+        .start_download(&job.id)
+        .expect("start_download failed");
 
     // Poll until Completed or timeout (10 seconds)
     let start_wait = std::time::Instant::now();
@@ -118,9 +123,15 @@ async fn test_gate38_7a_e2e_01_valid_direct_http_completes_and_verifies_sha256()
 
     // Verify published file exists and matches byte-for-byte SHA-256
     let published_path = dest_dir.join("direct_payload.bin");
-    assert!(published_path.exists(), "Target file must exist at published path");
+    assert!(
+        published_path.exists(),
+        "Target file must exist at published path"
+    );
     let actual_hash = compute_file_sha256(&published_path);
-    assert_eq!(actual_hash, expected_hash, "Published file SHA-256 must match source");
+    assert_eq!(
+        actual_hash, expected_hash,
+        "Published file SHA-256 must match source"
+    );
 
     // Verify durable SQLite v2_stage column
     let v2_stage: String = db
@@ -144,7 +155,8 @@ async fn test_gate38_7a_e2e_02_pause_and_resume_byte_exact() {
     let db_path = tmp.path().join("e2e_02.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let dest_dir = tmp.path().join("downloads");
     fs::create_dir_all(&dest_dir).unwrap();
@@ -174,7 +186,9 @@ async fn test_gate38_7a_e2e_02_pause_and_resume_byte_exact() {
         .await
         .expect("create_download_v2_direct failed");
 
-    manager.start_download(&job.id).expect("start_download failed");
+    manager
+        .start_download(&job.id)
+        .expect("start_download failed");
 
     // Allow some progress then pause
     sleep(Duration::from_millis(50)).await;
@@ -182,7 +196,11 @@ async fn test_gate38_7a_e2e_02_pause_and_resume_byte_exact() {
 
     // Verify paused state or already completed
     let job_state = manager.get_download(&job.id).unwrap().unwrap().state;
-    assert!(job_state == JobState::Paused || job_state == JobState::Downloading || job_state == JobState::Completed);
+    assert!(
+        job_state == JobState::Paused
+            || job_state == JobState::Downloading
+            || job_state == JobState::Completed
+    );
 
     // Resume download
     let _ = manager.resume_download(&job.id);
@@ -204,7 +222,10 @@ async fn test_gate38_7a_e2e_02_pause_and_resume_byte_exact() {
     let published_path = dest_dir.join("resumable_payload.bin");
     assert!(published_path.exists());
     let actual_hash = compute_file_sha256(&published_path);
-    assert_eq!(actual_hash, expected_hash, "Byte-exact SHA-256 verified after resume");
+    assert_eq!(
+        actual_hash, expected_hash,
+        "Byte-exact SHA-256 verified after resume"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +238,8 @@ async fn test_gate38_7a_e2e_03_dual_stream_media_mux_and_ffprobe_verify() {
     let db_path = tmp.path().join("e2e_03.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let dest_dir = tmp.path().join("downloads");
     fs::create_dir_all(&dest_dir).unwrap();
@@ -258,7 +280,10 @@ async fn test_gate38_7a_e2e_03_dual_stream_media_mux_and_ffprobe_verify() {
             expected_size: ResourceSize::Unknown,
             fallback_policy: FallbackPolicy::StrictPrompt,
         },
-        required_tools: vec![ExternalToolRequirement::Ffmpeg, ExternalToolRequirement::Ffprobe],
+        required_tools: vec![
+            ExternalToolRequirement::Ffmpeg,
+            ExternalToolRequirement::Ffprobe,
+        ],
         transfer_strategy: TransferStrategy::HttpMultiChunk,
         output_plan: OutputPlan {
             destination_root: dest_dir.clone(),
@@ -286,7 +311,9 @@ async fn test_gate38_7a_e2e_03_dual_stream_media_mux_and_ffprobe_verify() {
         .await
         .expect("create_download_v2_planned failed");
 
-    manager.start_download(&job.id).expect("start_download failed");
+    manager
+        .start_download(&job.id)
+        .expect("start_download failed");
 
     let start_wait = std::time::Instant::now();
     let mut completed = false;
@@ -311,9 +338,18 @@ async fn test_gate38_7a_e2e_03_dual_stream_media_mux_and_ffprobe_verify() {
     let cancel = tokio_util::sync::CancellationToken::new();
     let ffprobe_path = find_bundled_ffprobe();
     let verifier = FFprobeVerifier::new(ffprobe_path);
-    let probe = verifier.probe(&out_file, &cancel, None).await.expect("FFprobe verification failed");
-    assert!(probe.has_video_stream(), "Resulting file must have video stream");
-    assert!(probe.has_audio_stream(), "Resulting file must have audio stream");
+    let probe = verifier
+        .probe(&out_file, &cancel, None)
+        .await
+        .expect("FFprobe verification failed");
+    assert!(
+        probe.has_video_stream(),
+        "Resulting file must have video stream"
+    );
+    assert!(
+        probe.has_audio_stream(),
+        "Resulting file must have audio stream"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -326,7 +362,8 @@ async fn test_gate38_7a_e2e_04_audio_extraction_pipeline() {
     let db_path = tmp.path().join("e2e_04.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let dest_dir = tmp.path().join("downloads");
     fs::create_dir_all(&dest_dir).unwrap();
@@ -362,7 +399,10 @@ async fn test_gate38_7a_e2e_04_audio_extraction_pipeline() {
             expected_size: ResourceSize::Unknown,
             fallback_policy: FallbackPolicy::StrictPrompt,
         },
-        required_tools: vec![ExternalToolRequirement::Ffmpeg, ExternalToolRequirement::Ffprobe],
+        required_tools: vec![
+            ExternalToolRequirement::Ffmpeg,
+            ExternalToolRequirement::Ffprobe,
+        ],
         transfer_strategy: TransferStrategy::HttpMultiChunk,
         output_plan: OutputPlan {
             destination_root: dest_dir.clone(),
@@ -390,7 +430,9 @@ async fn test_gate38_7a_e2e_04_audio_extraction_pipeline() {
         .await
         .expect("create_download_v2_planned failed");
 
-    manager.start_download(&job.id).expect("start_download failed");
+    manager
+        .start_download(&job.id)
+        .expect("start_download failed");
 
     let start_wait = std::time::Instant::now();
     let mut completed = false;
@@ -414,9 +456,18 @@ async fn test_gate38_7a_e2e_04_audio_extraction_pipeline() {
     // Verify audio stream with FFprobe
     let cancel = tokio_util::sync::CancellationToken::new();
     let verifier = FFprobeVerifier::new(find_bundled_ffprobe());
-    let probe = verifier.probe(&out_file, &cancel, None).await.expect("FFprobe verification failed");
-    assert!(probe.has_audio_stream(), "Extracted file must have audio stream");
-    assert!(!probe.has_video_stream(), "Extracted file must not have video stream");
+    let probe = verifier
+        .probe(&out_file, &cancel, None)
+        .await
+        .expect("FFprobe verification failed");
+    assert!(
+        probe.has_audio_stream(),
+        "Extracted file must have audio stream"
+    );
+    assert!(
+        !probe.has_video_stream(),
+        "Extracted file must not have video stream"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -429,7 +480,8 @@ async fn test_gate38_7a_e2e_05_hls_vod_download_assembly_and_completion() {
     let db_path = tmp.path().join("e2e_05.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let dest_dir = tmp.path().join("downloads");
     fs::create_dir_all(&dest_dir).unwrap();
@@ -441,11 +493,16 @@ async fn test_gate38_7a_e2e_05_hls_vod_download_assembly_and_completion() {
     let ffmpeg_bin = find_bundled_ffmpeg();
     let _ = std::process::Command::new(&ffmpeg_bin)
         .args([
-            "-y", "-nostdin",
-            "-i", mp4_path.to_str().unwrap(),
-            "-c", "copy",
-            "-bsf:v", "h264_mp4toannexb",
-            "-f", "mpegts",
+            "-y",
+            "-nostdin",
+            "-i",
+            mp4_path.to_str().unwrap(),
+            "-c",
+            "copy",
+            "-bsf:v",
+            "h264_mp4toannexb",
+            "-f",
+            "mpegts",
             ts_path.to_str().unwrap(),
         ])
         .output()
@@ -459,7 +516,8 @@ async fn test_gate38_7a_e2e_05_hls_vod_download_assembly_and_completion() {
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\n{}\n#EXT-X-ENDLIST\n",
         seg_url
     );
-    let srv_m3u8 = HttpTestServer::start(m3u8_content.into_bytes(), ServerBehavior::default()).await;
+    let srv_m3u8 =
+        HttpTestServer::start(m3u8_content.into_bytes(), ServerBehavior::default()).await;
 
     let task_id = "e2e-05-hls-vod";
     let draft = TaskPlanDraft {
@@ -486,7 +544,10 @@ async fn test_gate38_7a_e2e_05_hls_vod_download_assembly_and_completion() {
             expected_size: ResourceSize::Unknown,
             fallback_policy: FallbackPolicy::StrictPrompt,
         },
-        required_tools: vec![ExternalToolRequirement::Ffmpeg, ExternalToolRequirement::Ffprobe],
+        required_tools: vec![
+            ExternalToolRequirement::Ffmpeg,
+            ExternalToolRequirement::Ffprobe,
+        ],
         transfer_strategy: TransferStrategy::HlsSegmented,
         output_plan: OutputPlan {
             destination_root: dest_dir.clone(),
@@ -494,10 +555,7 @@ async fn test_gate38_7a_e2e_05_hls_vod_download_assembly_and_completion() {
             temp_path: tmp.path().join(".staging_e2e_05"),
             container: OutputContainer::Ts,
             collision_policy: CollisionPolicy::AutoRename,
-            processing_steps: vec![
-                ProcessingStepKind::Remux,
-                ProcessingStepKind::AtomicPublish,
-            ],
+            processing_steps: vec![ProcessingStepKind::Remux, ProcessingStepKind::AtomicPublish],
             verification_method: VerificationMethod::SizeOnly,
         },
         max_connections: 2,
@@ -513,7 +571,9 @@ async fn test_gate38_7a_e2e_05_hls_vod_download_assembly_and_completion() {
         .await
         .expect("create_download_v2_planned failed");
 
-    manager.start_download(&job.id).expect("start_download failed");
+    manager
+        .start_download(&job.id)
+        .expect("start_download failed");
 
     let start_wait = std::time::Instant::now();
     let mut completed = false;
@@ -545,7 +605,8 @@ async fn test_gate38_7a_e2e_06_dash_static_representation_mux() {
     let db_path = tmp.path().join("e2e_06.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let dest_dir = tmp.path().join("downloads");
     fs::create_dir_all(&dest_dir).unwrap();
@@ -556,7 +617,8 @@ async fn test_gate38_7a_e2e_06_dash_static_representation_mux() {
     let v_bytes = fs::read(&v_path).unwrap();
     let srv_media = HttpTestServer::start(v_bytes, ServerBehavior::default()).await;
 
-    let mpd_xml = format!(r#"<?xml version="1.0" encoding="utf-8"?>
+    let mpd_xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
   <Period>
     <AdaptationSet contentType="video" mimeType="video/mp4">
@@ -567,7 +629,9 @@ async fn test_gate38_7a_e2e_06_dash_static_representation_mux() {
       </Representation>
     </AdaptationSet>
   </Period>
-</MPD>"#, srv_media.url());
+</MPD>"#,
+        srv_media.url()
+    );
 
     let srv_mpd = HttpTestServer::start(mpd_xml.into_bytes(), ServerBehavior::default()).await;
 
@@ -596,7 +660,10 @@ async fn test_gate38_7a_e2e_06_dash_static_representation_mux() {
             expected_size: ResourceSize::Unknown,
             fallback_policy: FallbackPolicy::StrictPrompt,
         },
-        required_tools: vec![ExternalToolRequirement::Ffmpeg, ExternalToolRequirement::Ffprobe],
+        required_tools: vec![
+            ExternalToolRequirement::Ffmpeg,
+            ExternalToolRequirement::Ffprobe,
+        ],
         transfer_strategy: TransferStrategy::DashSegmented,
         output_plan: OutputPlan {
             destination_root: dest_dir.clone(),
@@ -604,10 +671,7 @@ async fn test_gate38_7a_e2e_06_dash_static_representation_mux() {
             temp_path: tmp.path().join(".staging_e2e_06"),
             container: OutputContainer::Mp4,
             collision_policy: CollisionPolicy::AutoRename,
-            processing_steps: vec![
-                ProcessingStepKind::Remux,
-                ProcessingStepKind::AtomicPublish,
-            ],
+            processing_steps: vec![ProcessingStepKind::Remux, ProcessingStepKind::AtomicPublish],
             verification_method: VerificationMethod::SizeOnly,
         },
         max_connections: 2,
@@ -623,7 +687,9 @@ async fn test_gate38_7a_e2e_06_dash_static_representation_mux() {
         .await
         .expect("create_download_v2_planned failed");
 
-    manager.start_download(&job.id).expect("start_download failed");
+    manager
+        .start_download(&job.id)
+        .expect("start_download failed");
 
     let start_wait = std::time::Instant::now();
     let mut completed = false;
@@ -655,7 +721,8 @@ async fn test_gate38_7a_e2e_07_cancellation_mid_download_safe_cleanup() {
     let db_path = tmp.path().join("e2e_07.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let dest_dir = tmp.path().join("downloads");
     fs::create_dir_all(&dest_dir).unwrap();
@@ -679,21 +746,32 @@ async fn test_gate38_7a_e2e_07_cancellation_mid_download_safe_cleanup() {
         .await
         .expect("create_download_v2_direct failed");
 
-    manager.start_download(&job.id).expect("start_download failed");
+    manager
+        .start_download(&job.id)
+        .expect("start_download failed");
 
     // Wait briefly then cancel
     sleep(Duration::from_millis(50)).await;
-    manager.cancel_download(&job.id).expect("cancel_download failed");
+    manager
+        .cancel_download(&job.id)
+        .expect("cancel_download failed");
 
     // Allow background task to terminate cleanly
     sleep(Duration::from_millis(200)).await;
 
     let final_state = manager.get_download(&job.id).unwrap().unwrap().state;
-    assert_eq!(final_state, JobState::Cancelled, "Cancelled task must remain in Cancelled state");
+    assert_eq!(
+        final_state,
+        JobState::Cancelled,
+        "Cancelled task must remain in Cancelled state"
+    );
 
     // Must NOT have published to final destination
     let published_path = dest_dir.join("cancelled_test.bin");
-    assert!(!published_path.exists(), "Cancelled task must not publish final output");
+    assert!(
+        !published_path.exists(),
+        "Cancelled task must not publish final output"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -738,7 +816,8 @@ async fn test_gate38_7a_e2e_09_corrupted_v2_plan_fails_closed() {
     let db_path = tmp.path().join("e2e_09.sqlite");
     let db = Database::open(&db_path).expect("Failed to open test DB");
     let event_bus = EventBus::default();
-    let manager = DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
+    let manager =
+        DownloadManager::new(db.clone(), event_bus).expect("Failed to init DownloadManager");
 
     let job_id = "corrupt-v2-009";
     db.with_conn(|conn| {
@@ -756,7 +835,11 @@ async fn test_gate38_7a_e2e_09_corrupted_v2_plan_fails_closed() {
     sleep(Duration::from_millis(200)).await;
 
     let updated = manager.get_download(job_id).unwrap().unwrap();
-    assert_eq!(updated.state, JobState::Failed, "Corrupted plan must fail closed");
+    assert_eq!(
+        updated.state,
+        JobState::Failed,
+        "Corrupted plan must fail closed"
+    );
     assert!(
         updated
             .error_message

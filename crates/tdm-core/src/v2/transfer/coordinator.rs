@@ -64,6 +64,7 @@ impl TransferCoordinator {
     }
 
     /// Executes a Direct HTTP transfer according to the validated `TaskPlan`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn execute_direct_transfer<P: AsRef<Path>, F>(
         &self,
         session: &Arc<TransferSession>,
@@ -122,6 +123,13 @@ impl TransferCoordinator {
         let initial_concurrency = controller.target_connections();
         let mut worker_handles = Vec::with_capacity(initial_concurrency);
 
+        let (job_referer, job_user_agent) = if let Ok(Some(j)) = self.db.get_job(session.task_id())
+        {
+            (j.referer, j.user_agent)
+        } else {
+            (None, None)
+        };
+
         for chunk in initial_chunks {
             if cancel_token.is_cancelled() {
                 return Err(V2Error::TransferCancelled);
@@ -137,6 +145,8 @@ impl TransferCoordinator {
             let writer_c = writer.clone();
             let scheduler_c = Arc::clone(&chunk_scheduler);
             let cancel_c = cancel_token.clone();
+            let referer_c = job_referer.clone();
+            let user_agent_c = job_user_agent.clone();
             let mut chunk_rec = chunk;
 
             let handle = tokio::spawn(async move {
@@ -149,6 +159,12 @@ impl TransferCoordinator {
                 let fetch_end = chunk_rec.end_byte;
 
                 let mut req = client.get(&url_c);
+                if let Some(ref r) = referer_c {
+                    req = req.header(reqwest::header::REFERER, r);
+                }
+                if let Some(ref ua) = user_agent_c {
+                    req = req.header(reqwest::header::USER_AGENT, ua);
+                }
                 req = RangeValidator::apply_range_headers(req, fetch_start, fetch_end);
 
                 let resp = req
@@ -157,9 +173,7 @@ impl TransferCoordinator {
                     .map_err(|e| V2Error::TransferError(e.to_string()))?;
 
                 let status = resp.status();
-                if status == reqwest::StatusCode::PARTIAL_CONTENT
-                    || status == reqwest::StatusCode::OK
-                {
+                if status == reqwest::StatusCode::PARTIAL_CONTENT {
                     let mut stream = resp.bytes_stream();
                     use futures_util::StreamExt;
 
@@ -180,6 +194,36 @@ impl TransferCoordinator {
 
                     scheduler_c
                         .update_progress(chunk_rec.chunk_index, chunk_rec.written_bytes, true)
+                        .await;
+                    Ok::<(), V2Error>(())
+                } else if status == reqwest::StatusCode::OK {
+                    // Server returned 200 OK: Range header was ignored and full entity stream was sent.
+                    if chunk_rec.start_byte > 0 {
+                        // Secondary worker received byte 0: do not write to prevent byte-offset corruption!
+                        // Chunk 0 worker consumes the full stream.
+                        return Ok(());
+                    }
+
+                    let mut stream = resp.bytes_stream();
+                    use futures_util::StreamExt;
+
+                    while let Some(item) = stream.next().await {
+                        if cancel_c.is_cancelled() {
+                            return Err(V2Error::TransferCancelled);
+                        }
+
+                        let data = item.map_err(|e| V2Error::TransferError(e.to_string()))?;
+                        let offset = chunk_rec.written_bytes;
+                        writer_c.write_at(offset, &data)?;
+                        chunk_rec.written_bytes += data.len() as u64;
+
+                        scheduler_c
+                            .handle_200_full_stream(chunk_rec.written_bytes, false)
+                            .await;
+                    }
+
+                    scheduler_c
+                        .handle_200_full_stream(chunk_rec.written_bytes, true)
                         .await;
                     Ok::<(), V2Error>(())
                 } else {

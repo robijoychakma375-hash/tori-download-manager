@@ -358,7 +358,9 @@ pub async fn probe_url_with_options(
         resolved_url,
         filename: sanitize_filename(&filename),
         has_filename_from_header,
-        content_type: response_content_type.as_deref().and_then(normalize_content_type),
+        content_type: response_content_type
+            .as_deref()
+            .and_then(normalize_content_type),
         total_bytes: final_total_bytes,
         supports_ranges: final_supports_ranges,
         etag: final_etag,
@@ -480,7 +482,10 @@ fn unescape_quoted_header_value(val: &str) -> String {
 
 /// Rejects NUL/control bytes, strips directory/drive prefixes, and drops `.` / `..` / empty names.
 pub fn extract_safe_header_filename_candidate(raw: &str) -> Option<String> {
-    if raw.chars().any(|c| c == '\0' || (c as u32) < 32 || c == '\x7f') {
+    if raw
+        .chars()
+        .any(|c| c == '\0' || (c as u32) < 32 || c == '\x7f')
+    {
         return None;
     }
 
@@ -495,7 +500,11 @@ pub fn extract_safe_header_filename_candidate(raw: &str) -> Option<String> {
         basename = basename[2..].rsplit(['/', '\\']).next()?.trim();
     }
 
-    if basename.is_empty() || basename == "." || basename == ".." || basename.chars().all(|c| c == '.' || c.is_whitespace()) {
+    if basename.is_empty()
+        || basename == "."
+        || basename == ".."
+        || basename.chars().all(|c| c == '.' || c.is_whitespace())
+    {
         return None;
     }
 
@@ -510,7 +519,8 @@ fn decode_rfc5987_ext_value(raw: &str) -> Option<String> {
         if let Some(second_quote) = after_first.find('\'') {
             let value_part = &after_first[second_quote + 1..];
             let decoded_bytes = percent_decode_bytes(value_part);
-            if charset.eq_ignore_ascii_case("iso-8859-1") || charset.eq_ignore_ascii_case("latin1") {
+            if charset.eq_ignore_ascii_case("iso-8859-1") || charset.eq_ignore_ascii_case("latin1")
+            {
                 return Some(decoded_bytes.into_iter().map(|b| b as char).collect());
             }
             return String::from_utf8(decoded_bytes).ok();

@@ -9,15 +9,14 @@
 //! 6. Crash reconciliation preventing premature COMPLETED state (REC-01..08).
 //! 7. Authoritative snapshot materialization for resync (SNP-01..06).
 
-use std::time::{Duration, Instant};
 use chrono::Utc;
+use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 use tdm_core::db::Database;
 use tdm_core::v2::error::{FailureCategory, FailureInfo, V2Error};
 use tdm_core::v2::progress::{
-    ProgressAggregator, ProgressStreamGuard, TaskProgressEventV2,
-    PROGRESS_EVENT_V2_VERSION,
+    ProgressAggregator, ProgressStreamGuard, TaskProgressEventV2, PROGRESS_EVENT_V2_VERSION,
 };
 use tdm_core::v2::state::{RunId, StageStatus, TaskStage};
 use tdm_core::v2::state_machine::reconcile_v2_startup_states;
@@ -185,23 +184,36 @@ fn test_eta_05_suppressed_in_retry_wait() {
 
 #[test]
 fn test_trp_01_overall_percent_unknown_total_is_none() {
-    let pct = TaskProgressEventV2::compute_safe_overall_percent(TaskStage::Downloading, 5_000_000, None);
+    let pct =
+        TaskProgressEventV2::compute_safe_overall_percent(TaskStage::Downloading, 5_000_000, None);
     assert_eq!(pct, None);
 }
 
 #[test]
 fn test_trp_02_overall_percent_clamped_below_100_in_non_completed() {
     // 100% of bytes downloaded, but stage is still Verifying -> MUST NOT report 100.0%
-    let pct = TaskProgressEventV2::compute_safe_overall_percent(TaskStage::Verifying, 10_000_000, Some(10_000_000));
+    let pct = TaskProgressEventV2::compute_safe_overall_percent(
+        TaskStage::Verifying,
+        10_000_000,
+        Some(10_000_000),
+    );
     assert!(pct.unwrap() <= 99.9);
 
-    let pct_dl = TaskProgressEventV2::compute_safe_overall_percent(TaskStage::Downloading, 10_000_000, Some(10_000_000));
+    let pct_dl = TaskProgressEventV2::compute_safe_overall_percent(
+        TaskStage::Downloading,
+        10_000_000,
+        Some(10_000_000),
+    );
     assert!(pct_dl.unwrap() <= 99.9);
 }
 
 #[test]
 fn test_trp_03_overall_percent_completed_is_100() {
-    let pct = TaskProgressEventV2::compute_safe_overall_percent(TaskStage::Completed, 10_000_000, Some(10_000_000));
+    let pct = TaskProgressEventV2::compute_safe_overall_percent(
+        TaskStage::Completed,
+        10_000_000,
+        Some(10_000_000),
+    );
     assert_eq!(pct, Some(100.0));
 }
 
@@ -258,7 +270,10 @@ fn test_trp_05_validation_rejects_premature_completion() {
         error: None,
     };
 
-    assert!(matches!(event.validate(), Err(V2Error::PrematureCompletion(_))));
+    assert!(matches!(
+        event.validate(),
+        Err(V2Error::PrematureCompletion(_))
+    ));
 }
 
 #[test]
@@ -356,7 +371,13 @@ fn test_evt_02_stream_guard_rejects_stale_run_id() {
 
     let stale_event = agg.generate_event(); // run_id = 1, while guard is at run_id = 2
     let result = guard.accept(&stale_event);
-    assert!(matches!(result, Err(V2Error::StaleRunRejected { incoming: 1, active: 2 })));
+    assert!(matches!(
+        result,
+        Err(V2Error::StaleRunRejected {
+            incoming: 1,
+            active: 2
+        })
+    ));
 }
 
 #[test]
@@ -515,7 +536,11 @@ fn test_evt_11_processing_percent_clamping_and_monotonicity() {
 #[test]
 fn test_evt_12_record_failed_transitions_to_failed_state() {
     let mut agg = ProgressAggregator::new("task-evt-12", RunId::INITIAL, None);
-    let fail = FailureInfo::new(FailureCategory::NetworkTimeout, "Test error", Some(TaskStage::Downloading));
+    let fail = FailureInfo::new(
+        FailureCategory::NetworkTimeout,
+        "Test error",
+        Some(TaskStage::Downloading),
+    );
     agg.record_failed(fail);
     let e = agg.generate_event();
     assert_eq!(e.stage, TaskStage::Failed);
@@ -587,19 +612,23 @@ fn test_rec_01_reconciles_network_stages_to_paused() {
     let reconciled = reconcile_v2_startup_states(&conn).unwrap();
     assert_eq!(reconciled, 2);
 
-    let (state1, v2_stage1): (String, String) = conn.query_row(
-        "SELECT state, v2_stage FROM downloads WHERE id = 't-net-1'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+    let (state1, v2_stage1): (String, String) = conn
+        .query_row(
+            "SELECT state, v2_stage FROM downloads WHERE id = 't-net-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(state1, "paused");
     assert_eq!(v2_stage1, "PAUSED");
 
-    let (state2, v2_stage2): (String, String) = conn.query_row(
-        "SELECT state, v2_stage FROM downloads WHERE id = 't-net-2'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+    let (state2, v2_stage2): (String, String) = conn
+        .query_row(
+            "SELECT state, v2_stage FROM downloads WHERE id = 't-net-2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(state2, "paused");
     assert_eq!(v2_stage2, "PAUSED");
 }
@@ -627,11 +656,13 @@ fn test_rec_02_reconciles_interrupted_processing_to_failed_recoverable() {
     let reconciled = reconcile_v2_startup_states(&conn).unwrap();
     assert_eq!(reconciled, 2);
 
-    let (state, v2_stage, failure_json): (String, String, Option<String>) = conn.query_row(
-        "SELECT state, v2_stage, failure_info_json FROM downloads WHERE id = 't-proc-1'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).unwrap();
+    let (state, v2_stage, failure_json): (String, String, Option<String>) = conn
+        .query_row(
+            "SELECT state, v2_stage, failure_info_json FROM downloads WHERE id = 't-proc-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
 
     assert_eq!(state, "failed");
     assert_eq!(v2_stage, "FAILED");
@@ -658,11 +689,13 @@ fn test_rec_03_crash_reconciliation_never_produces_completed() {
 
     reconcile_v2_startup_states(&conn).unwrap();
 
-    let (state, v2_stage): (String, String) = conn.query_row(
-        "SELECT state, v2_stage FROM downloads WHERE id = 't-fin-1'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+    let (state, v2_stage): (String, String) = conn
+        .query_row(
+            "SELECT state, v2_stage FROM downloads WHERE id = 't-fin-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
 
     // MUST NOT reconcile to completed!
     assert_ne!(state, "completed");
@@ -691,19 +724,23 @@ fn test_rec_04_terminal_and_queued_states_untouched() {
     let reconciled = reconcile_v2_startup_states(&conn).unwrap();
     assert_eq!(reconciled, 0);
 
-    let (comp_st, comp_v2): (String, String) = conn.query_row(
-        "SELECT state, v2_stage FROM downloads WHERE id = 't-comp'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+    let (comp_st, comp_v2): (String, String) = conn
+        .query_row(
+            "SELECT state, v2_stage FROM downloads WHERE id = 't-comp'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(comp_st, "completed");
     assert_eq!(comp_v2, "COMPLETED");
 
-    let (q_st, q_v2): (String, String) = conn.query_row(
-        "SELECT state, v2_stage FROM downloads WHERE id = 't-queue'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+    let (q_st, q_v2): (String, String) = conn
+        .query_row(
+            "SELECT state, v2_stage FROM downloads WHERE id = 't-queue'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(q_st, "queued");
     assert_eq!(q_v2, "QUEUED");
 }

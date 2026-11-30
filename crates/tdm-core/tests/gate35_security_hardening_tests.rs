@@ -24,7 +24,9 @@ use tdm_core::resolver::{
     parse_ytdlp_playlist_metadata, ssrf_safe_redirect_policy, validate_format_id,
     validate_http_url_syntax,
 };
-use tdm_core::tools::activation::{ActiveToolsManifest, ManagedBinarySlot, ManagedFfmpegBundleSlot};
+use tdm_core::tools::activation::{
+    ActiveToolsManifest, ManagedBinarySlot, ManagedFfmpegBundleSlot,
+};
 use tdm_core::tools::providers::fetch_signed_tools_manifest;
 use tdm_core::tools::{
     extract_minisign_key_id_hex, ExternalToolsManager, ManifestAntiReplayState,
@@ -49,7 +51,16 @@ impl TestKey {
         let rng = SystemRandom::new();
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
         let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-        let key_id_bytes = [seed, 0x35, 0x11, 0x22, 0x33, 0x44, 0x55, seed.wrapping_add(7)];
+        let key_id_bytes = [
+            seed,
+            0x35,
+            0x11,
+            0x22,
+            0x33,
+            0x44,
+            0x55,
+            seed.wrapping_add(7),
+        ];
         let key_id_hex = format!("{:016X}", u64::from_le_bytes(key_id_bytes));
         let mut pk_raw = Vec::with_capacity(42);
         pk_raw.extend_from_slice(b"Ed");
@@ -168,7 +179,10 @@ fn test_sec35_02_url_and_format_cli_flag_injection_rejected() {
     assert!(validate_format_id("18\n--exec").is_err());
     assert_eq!(build_format_selector("--exec=calc"), None);
     assert_eq!(build_format_selector("format:--exec=calc"), None);
-    assert_eq!(build_format_selector("18").as_deref(), Some("18+bestaudio/18"));
+    assert_eq!(
+        build_format_selector("18").as_deref(),
+        Some("18+bestaudio/18")
+    );
 }
 
 #[test]
@@ -185,7 +199,10 @@ fn test_sec35_02_playlist_metadata_filters_malicious_entry_urls() {
         parse_ytdlp_playlist_metadata("https://www.youtube.com/playlist?list=PL1", &payload)
             .expect("valid playlist JSON");
     assert_eq!(parsed.items.len(), 1);
-    assert_eq!(parsed.items[0].url, "https://www.youtube.com/watch?v=abc12345");
+    assert_eq!(
+        parsed.items[0].url,
+        "https://www.youtube.com/watch?v=abc12345"
+    );
 }
 
 #[tokio::test]
@@ -256,8 +273,8 @@ async fn test_sec35_02_and_07_managed_media_download_rejects_bad_url_format_and_
 }
 
 #[tokio::test]
-async fn test_sec35_03_default_transition_config_has_dual_key_keyring_and_accepts_dedicated_primary()
-{
+async fn test_sec35_03_default_transition_config_has_dual_key_keyring_and_accepts_dedicated_primary(
+) {
     // Verify production default config resolves BOTH legacy shared + dedicated key
     let default_cfg = ToolsManagerConfig::default();
     let default_kr = default_cfg.effective_tools_keyring();
@@ -699,6 +716,10 @@ async fn test_sec35_10_tools_pending_rollback_preserves_other_bundle_and_clears_
         "Unrelated FFmpeg active slot must be preserved during yt-dlp rollback"
     );
     let snap = mgr2.get_status_snapshot().unwrap();
-    let yt = snap.tools.iter().find(|t| t.tool_id == ToolId::YtDlp).unwrap();
+    let yt = snap
+        .tools
+        .iter()
+        .find(|t| t.tool_id == ToolId::YtDlp)
+        .unwrap();
     assert!(yt.pending_version.is_none());
 }

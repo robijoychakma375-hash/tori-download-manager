@@ -403,12 +403,20 @@ fn test_v105_release_candidate_signature_cryptographic_verification() {
     }
 
     let frozen_root = root.join("release").join("v1.0.5-v1.0.9-final-rc");
-    let draft_manifest_path = frozen_root.join("Metadata").join("latest.v1.0.5.draft.json");
+    let draft_manifest_path = frozen_root
+        .join("Metadata")
+        .join("latest.v1.0.5.draft.json");
     let frozen_installer_path = frozen_root
         .join("Desktop")
         .join("TORI Download Manager_1.0.5_x64-setup.exe");
-    assert!(draft_manifest_path.exists(), "Draft v1.0.5 updater manifest must exist");
-    assert!(frozen_installer_path.exists(), "Frozen v1.0.5 installer must exist");
+    assert!(
+        draft_manifest_path.exists(),
+        "Draft v1.0.5 updater manifest must exist"
+    );
+    assert!(
+        frozen_installer_path.exists(),
+        "Frozen v1.0.5 installer must exist"
+    );
     assert_eq!(
         fs::read(&frozen_installer_path).unwrap(),
         installer_bytes,
@@ -550,11 +558,18 @@ fn test_v107_release_candidate_signature_draft_updater_and_production_tools_mani
     assert_eq!(tools_cfg.current_tori_version, current_ver);
 
     // 2. Verify signed v1.0.7 RC NSIS installer & detached .sig
-    assert!(installer_path.exists(), "v1.0.7 RC installer missing: {:?}", installer_path);
+    assert!(
+        installer_path.exists(),
+        "v1.0.7 RC installer missing: {:?}",
+        installer_path
+    );
     assert!(sig_path.exists(), "v1.0.7 RC .sig missing: {:?}", sig_path);
 
     let installer_bytes = fs::read(&installer_path).expect("read v1.0.7 installer");
-    assert!(installer_bytes.starts_with(b"MZ"), "v1.0.7 installer must be Windows PE");
+    assert!(
+        installer_bytes.starts_with(b"MZ"),
+        "v1.0.7 installer must be Windows PE"
+    );
 
     let sig_str = fs::read_to_string(&sig_path).expect("read v1.0.7 .sig");
     let sig_text = String::from_utf8(decode_base64_str(&sig_str)).expect("utf8 sig");
@@ -614,8 +629,14 @@ fn test_v107_release_candidate_signature_draft_updater_and_production_tools_mani
     }
 
     // 4. Verify staged production tools-manifest.json + .sig (unpublished, ready for Gate 32.3 promotion)
-    assert!(prod_manifest_path.exists(), "production tools-manifest.json missing");
-    assert!(prod_manifest_sig_path.exists(), "production tools-manifest.json.sig missing");
+    assert!(
+        prod_manifest_path.exists(),
+        "production tools-manifest.json missing"
+    );
+    assert!(
+        prod_manifest_sig_path.exists(),
+        "production tools-manifest.json.sig missing"
+    );
     let pm_bytes = fs::read(&prod_manifest_path).expect("read prod tools manifest");
     let pm_sig = fs::read_to_string(&prod_manifest_sig_path).expect("read prod tools sig");
     tdm_core::tools::verify_minisign_ed25519(
@@ -638,7 +659,10 @@ fn test_v107_release_candidate_signature_draft_updater_and_production_tools_mani
     assert_eq!(ff.platform.as_deref(), Some("windows"));
     assert_eq!(ff.architecture.as_deref(), Some("x86_64"));
     assert!(ff.url.starts_with("https://github.com/robijoychakma375-hash/tori-download-manager/releases/download/tools-ffmpeg-"));
-    assert!(!ff.url.contains("/latest/"), "Artifact URL must be immutable");
+    assert!(
+        !ff.url.contains("/latest/"),
+        "Artifact URL must be immutable"
+    );
     assert_eq!(
         tdm_core::tools::compare_semver_versions("1.0.7", ff.min_tori_version.as_deref().unwrap()),
         Some(std::cmp::Ordering::Greater)
@@ -686,7 +710,11 @@ fn test_v108_release_candidate_signature_draft_updater_stage1_keyring_and_rev2_c
         Some("https://toridownload.xyz/assets/tools/tools-manifest.json")
     );
     assert!(
-        !tools_cfg.signed_manifest_url.as_deref().unwrap().contains("/staging/"),
+        !tools_cfg
+            .signed_manifest_url
+            .as_deref()
+            .unwrap()
+            .contains("/staging/"),
         "v1.0.8-rc must never default to /staging/"
     );
     let effective_kr = tools_cfg.effective_tools_keyring();
@@ -699,11 +727,18 @@ fn test_v108_release_candidate_signature_draft_updater_stage1_keyring_and_rev2_c
     );
 
     // 2. Verify signed v1.0.8-rc NSIS installer & detached Ed25519 .sig
-    assert!(installer_path.exists(), "v1.0.8-rc installer missing: {:?}", installer_path);
+    assert!(
+        installer_path.exists(),
+        "v1.0.8-rc installer missing: {:?}",
+        installer_path
+    );
     assert!(sig_path.exists(), "v1.0.8-rc .sig missing: {:?}", sig_path);
 
     let installer_bytes = fs::read(&installer_path).expect("read v1.0.8 installer");
-    assert!(installer_bytes.starts_with(b"MZ"), "v1.0.8 installer must be Windows PE");
+    assert!(
+        installer_bytes.starts_with(b"MZ"),
+        "v1.0.8 installer must be Windows PE"
+    );
 
     let sig_str = fs::read_to_string(&sig_path).expect("read v1.0.8 .sig");
     let sig_text = String::from_utf8(decode_base64_str(&sig_str)).expect("utf8 sig");
@@ -759,8 +794,14 @@ fn test_v108_release_candidate_signature_draft_updater_stage1_keyring_and_rev2_c
     }
 
     // 4. Verify unpublished UNSIGNED production manifest revision 2 candidate & race guard policy
-    assert!(rev2_manifest_path.exists(), "rev 2 candidate tools-manifest.json missing");
-    assert!(rev2_race_policy_path.exists(), "rev 2 RACE_PRECHECK_POLICY.json missing");
+    assert!(
+        rev2_manifest_path.exists(),
+        "rev 2 candidate tools-manifest.json missing"
+    );
+    assert!(
+        rev2_race_policy_path.exists(),
+        "rev 2 RACE_PRECHECK_POLICY.json missing"
+    );
     assert!(
         !rev2_sig_path.exists() && !rev2_tools_sig_path.exists(),
         "Production manifest rev 2 candidate must remain UNSIGNED during Gate 33.1 (never place test-key signatures in production candidate dir)"
@@ -809,7 +850,8 @@ fn test_v108_final_rc_production_dedicated_key_and_signature_verification() {
     );
 
     // Decode Minisign public key box and confirm SHA-256 fingerprint of raw 32-byte Ed25519 key
-    let decoded_ded = String::from_utf8(decode_base64_str(ded_pub)).expect("UTF-8 dedicated pubkey");
+    let decoded_ded =
+        String::from_utf8(decode_base64_str(ded_pub)).expect("UTF-8 dedicated pubkey");
     let _parsed_ded_pk = PublicKey::decode(&decoded_ded).expect("Valid Minisign dedicated pubkey");
     let key_line = decoded_ded
         .lines()
@@ -826,7 +868,9 @@ fn test_v108_final_rc_production_dedicated_key_and_signature_verification() {
 
     // If operator public key exists out-of-repo, assert bit-for-bit parity
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        let disk_pub_path = PathBuf::from(home).join(".tori-keys").join("tori-tools.key.pub");
+        let disk_pub_path = PathBuf::from(home)
+            .join(".tori-keys")
+            .join("tori-tools.key.pub");
         if disk_pub_path.exists() {
             let disk_pub = fs::read_to_string(&disk_pub_path)
                 .expect("read tori-tools.key.pub")
@@ -859,7 +903,9 @@ fn test_v108_final_rc_production_dedicated_key_and_signature_verification() {
     assert!(kr.allow_legacy_shared_key);
     assert!(kr.has_dedicated_active_key());
     assert_eq!(kr.keys.len(), 2);
-    assert!(kr.validate_safety(chrono::Utc::now(), tools_cfg.max_clock_skew_secs).is_ok());
+    assert!(kr
+        .validate_safety(chrono::Utc::now(), tools_cfg.max_clock_skew_secs)
+        .is_ok());
 
     // 2. Verify release/v1.0.8-final-rc/ if present (after Phase 4 Final RC build)
     let final_rc_dir = root.join("release").join("v1.0.8-final-rc");
@@ -871,8 +917,14 @@ fn test_v108_final_rc_production_dedicated_key_and_signature_verification() {
 
         assert!(installer_path.exists(), "Final RC installer missing");
         assert!(sig_path.exists(), "Final RC .sig missing");
-        assert!(draft_latest_path.exists(), "Final RC draft_latest.json missing");
-        assert!(build_meta_path.exists(), "Final RC BUILD_METADATA.json missing");
+        assert!(
+            draft_latest_path.exists(),
+            "Final RC draft_latest.json missing"
+        );
+        assert!(
+            build_meta_path.exists(),
+            "Final RC BUILD_METADATA.json missing"
+        );
 
         // Ensure zero private keys or password files leaked into release/v1.0.8-final-rc/
         for entry in fs::read_dir(&final_rc_dir).unwrap().flatten() {
@@ -896,11 +948,9 @@ fn test_v108_final_rc_production_dedicated_key_and_signature_verification() {
         updater_pk
             .verify(&installer_bytes, &signature, true)
             .expect("Final RC installer Ed25519 signature must verify under Desktop updater key CDC23D8CC8DA5397");
-        assert!(
-            signature
-                .trusted_comment()
-                .contains("file:TORI Download Manager_1.0.8_x64-setup.exe")
-        );
+        assert!(signature
+            .trusted_comment()
+            .contains("file:TORI Download Manager_1.0.8_x64-setup.exe"));
 
         let mut tampered = installer_bytes.clone();
         let mid = tampered.len() / 2;
@@ -982,8 +1032,14 @@ fn test_gate36_1_v109_release_candidate_cryptographic_and_stage1_dual_key_integr
 
         assert!(installer_path.exists(), "v1.0.9-rc installer missing");
         assert!(sig_path.exists(), "v1.0.9-rc .sig missing");
-        assert!(draft_latest_path.exists(), "v1.0.9-rc draft_latest.json missing");
-        assert!(build_meta_path.exists(), "v1.0.9-rc BUILD_METADATA.json missing");
+        assert!(
+            draft_latest_path.exists(),
+            "v1.0.9-rc draft_latest.json missing"
+        );
+        assert!(
+            build_meta_path.exists(),
+            "v1.0.9-rc BUILD_METADATA.json missing"
+        );
 
         for entry in fs::read_dir(&rc_dir).unwrap().flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -995,7 +1051,10 @@ fn test_gate36_1_v109_release_candidate_cryptographic_and_stage1_dual_key_integr
         }
 
         let installer_bytes = fs::read(&installer_path).expect("read v1.0.9 installer");
-        assert!(installer_bytes.starts_with(b"MZ"), "v1.0.9 installer must be Windows PE");
+        assert!(
+            installer_bytes.starts_with(b"MZ"),
+            "v1.0.9 installer must be Windows PE"
+        );
 
         let sig_str = fs::read_to_string(&sig_path).expect("read v1.0.9 .sig");
         let sig_text = String::from_utf8(decode_base64_str(&sig_str)).expect("utf8 sig");
@@ -1027,19 +1086,23 @@ fn test_gate36_1_v109_release_candidate_cryptographic_and_stage1_dual_key_integr
                 draft["platforms"][key]["signature"].as_str().map(str::trim),
                 Some(sig_str.trim())
             );
-            assert!(
-                draft["platforms"][key]["url"]
-                    .as_str()
-                    .unwrap()
-                    .contains("/releases/download/v1.0.9/TORI.Download.Manager_1.0.9_x64-setup.exe")
-            );
+            assert!(draft["platforms"][key]["url"]
+                .as_str()
+                .unwrap()
+                .contains("/releases/download/v1.0.9/TORI.Download.Manager_1.0.9_x64-setup.exe"));
         }
 
         let meta: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&build_meta_path).unwrap()).unwrap();
         assert_eq!(meta["version"].as_str(), Some("1.0.9"));
         assert_eq!(meta["published"].as_bool(), Some(false));
-        assert_eq!(meta["desktop_updater_signing_key_id"].as_str(), Some("CDC23D8CC8DA5397"));
-        assert_eq!(meta["dedicated_tools_public_key_id"].as_str(), Some("C3FD6626A3718E63"));
+        assert_eq!(
+            meta["desktop_updater_signing_key_id"].as_str(),
+            Some("CDC23D8CC8DA5397")
+        );
+        assert_eq!(
+            meta["dedicated_tools_public_key_id"].as_str(),
+            Some("C3FD6626A3718E63")
+        );
     }
 }

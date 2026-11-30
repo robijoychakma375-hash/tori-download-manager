@@ -96,11 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .unwrap_or_else(|| "--".to_string());
                         print!(
                             "\r[{}] Progress: {} / {} | Speed: {} | ETA: {}",
-                            p.stage_label,
-                            dl_str,
-                            total_str,
-                            speed_str,
-                            eta_str
+                            p.stage_label, dl_str, total_str, speed_str, eta_str
                         );
                     }
                 }

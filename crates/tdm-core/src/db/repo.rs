@@ -1408,7 +1408,8 @@ impl Database {
             let updated_at: String = row.get(11)?;
 
             let stage = if let Some(s) = v2_stage_str {
-                s.parse::<crate::v2::state::TaskStage>().unwrap_or(crate::v2::state::TaskStage::Created)
+                s.parse::<crate::v2::state::TaskStage>()
+                    .unwrap_or(crate::v2::state::TaskStage::Created)
             } else {
                 let legacy_state = legacy_state_str
                     .parse::<crate::types::JobState>()
@@ -1418,11 +1419,10 @@ impl Database {
 
             let total_u64 = total_bytes.map(|t| t as u64);
             let down_u64 = downloaded_bytes.max(0) as u64;
-            let overall_pct = crate::v2::progress::TaskProgressEventV2::compute_safe_overall_percent(
-                stage,
-                down_u64,
-                total_u64,
-            );
+            let overall_pct =
+                crate::v2::progress::TaskProgressEventV2::compute_safe_overall_percent(
+                    stage, down_u64, total_u64,
+                );
 
             Ok(crate::v2::progress::TaskSnapshotV2 {
                 task_id,

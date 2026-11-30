@@ -41,7 +41,12 @@ async fn handle_fixture(
     if let Some(cd) = item.content_disposition {
         headers.insert(header::CONTENT_DISPOSITION, cd.parse().unwrap());
     }
-    (StatusCode::OK, headers, Bytes::from(item.body.as_ref().clone())).into_response()
+    (
+        StatusCode::OK,
+        headers,
+        Bytes::from(item.body.as_ref().clone()),
+    )
+        .into_response()
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -62,9 +67,7 @@ async fn test_gate27_8_native_host_api_post_probe_classification_e2e() {
         ApiFixture {
             body: cd_bytes.clone(),
             content_type: "application/octet-stream",
-            content_disposition: Some(
-                "attachment; filename=\"Cosmic_Odyssey_1080p_BluRay.mkv\"",
-            ),
+            content_disposition: Some("attachment; filename=\"Cosmic_Odyssey_1080p_BluRay.mkv\""),
         },
     );
     fixtures.insert(
@@ -113,7 +116,10 @@ async fn test_gate27_8_native_host_api_post_probe_classification_e2e() {
     let resp_cd = client
         .post(&api_url)
         .header(HOST, format!("127.0.0.1:{}", tori_port))
-        .header(ORIGIN, "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm")
+        .header(
+            ORIGIN,
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm",
+        )
         .header("X-Tori-Token", &token)
         .json(&serde_json::json!({
             "url": format!("http://127.0.0.1:{}/dl/cd_blob", mock_port),
@@ -130,7 +136,10 @@ async fn test_gate27_8_native_host_api_post_probe_classification_e2e() {
     let resp_mp3 = client
         .post(&api_url)
         .header(HOST, format!("127.0.0.1:{}", tori_port))
-        .header(ORIGIN, "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm")
+        .header(
+            ORIGIN,
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm",
+        )
         .header("X-Tori-Token", &token)
         .json(&serde_json::json!({
             "url": format!("http://127.0.0.1:{}/dl/song.mp3", mock_port)
@@ -146,7 +155,10 @@ async fn test_gate27_8_native_host_api_post_probe_classification_e2e() {
     let resp_unk = client
         .post(&api_url)
         .header(HOST, format!("127.0.0.1:{}", tori_port))
-        .header(ORIGIN, "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm")
+        .header(
+            ORIGIN,
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm",
+        )
         .header("X-Tori-Token", &token)
         .json(&serde_json::json!({
             "url": format!("http://127.0.0.1:{}/dl/opaque_blob", mock_port)
@@ -162,7 +174,10 @@ async fn test_gate27_8_native_host_api_post_probe_classification_e2e() {
     let resp_custom = client
         .post(&api_url)
         .header(HOST, format!("127.0.0.1:{}", tori_port))
-        .header(ORIGIN, "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm")
+        .header(
+            ORIGIN,
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm",
+        )
         .header("X-Tori-Token", &token)
         .json(&serde_json::json!({
             "url": format!("http://127.0.0.1:{}/dl/cd_blob?variant=custom", mock_port),
@@ -179,7 +194,10 @@ async fn test_gate27_8_native_host_api_post_probe_classification_e2e() {
     let resp_bad = client
         .post(&api_url)
         .header(HOST, format!("127.0.0.1:{}", tori_port))
-        .header(ORIGIN, "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm")
+        .header(
+            ORIGIN,
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm",
+        )
         .header("X-Tori-Token", &token)
         .json(&serde_json::json!({
             "url": format!("http://127.0.0.1:{}/dl/cd_blob?variant=bad", mock_port),
@@ -192,10 +210,25 @@ async fn test_gate27_8_native_host_api_post_probe_classification_e2e() {
 
     // Wait for completion and verify folders + SHA-256
     for (jid, expected_dir, expected_name, expected_data) in [
-        (job_cd_id, default_dl.join("Video"), "Cosmic_Odyssey_1080p_BluRay.mkv", &cd_bytes),
+        (
+            job_cd_id,
+            default_dl.join("Video"),
+            "Cosmic_Odyssey_1080p_BluRay.mkv",
+            &cd_bytes,
+        ),
         (job_mp3_id, default_dl.join("Music"), "song.mp3", &mp3_bytes),
-        (job_unk_id, default_dl.join("Other"), "opaque_blob", &unknown_bytes),
-        (job_custom_id, custom_dl.clone(), "Cosmic_Odyssey_1080p_BluRay.mkv", &cd_bytes),
+        (
+            job_unk_id,
+            default_dl.join("Other"),
+            "opaque_blob",
+            &unknown_bytes,
+        ),
+        (
+            job_custom_id,
+            custom_dl.clone(),
+            "Cosmic_Odyssey_1080p_BluRay.mkv",
+            &cd_bytes,
+        ),
     ] {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let job = loop {
@@ -203,12 +236,22 @@ async fn test_gate27_8_native_host_api_post_probe_classification_e2e() {
             if cur.state == JobState::Completed {
                 break cur;
             }
-            assert!(tokio::time::Instant::now() < deadline, "job {} timeout", jid);
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "job {} timeout",
+                jid
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         };
         assert_eq!(job.filename, expected_name);
-        assert_eq!(Path::new(&job.target_path).parent().unwrap(), expected_dir.as_path());
-        assert_eq!(sha256_hex(&std::fs::read(&job.target_path).unwrap()), sha256_hex(expected_data));
+        assert_eq!(
+            Path::new(&job.target_path).parent().unwrap(),
+            expected_dir.as_path()
+        );
+        assert_eq!(
+            sha256_hex(&std::fs::read(&job.target_path).unwrap()),
+            sha256_hex(expected_data)
+        );
     }
 
     shutdown.cancel();

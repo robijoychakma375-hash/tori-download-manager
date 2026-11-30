@@ -13,8 +13,8 @@ use tdm_core::resolver::{
     DEFAULT_CACHE_TTL_SECS, MAX_DISCOVERY_CANDIDATES,
 };
 use tdm_core::{
-    Database, DiscoveryOrchestrator, DownloadCapability, FilesizeType, MediaMetadata, MediaResolver,
-    ResolveRequest, ResolvedMediaFormat,
+    Database, DiscoveryOrchestrator, DownloadCapability, FilesizeType, MediaMetadata,
+    MediaResolver, ResolveRequest, ResolvedMediaFormat,
 };
 
 fn env_lock() -> &'static Mutex<()> {
@@ -52,14 +52,9 @@ impl Drop for LoopbackEnvGuard {
 
 #[derive(Clone)]
 enum RouteBehavior {
-    OkMedia {
-        content_type: String,
-        body: Vec<u8>,
-    },
+    OkMedia { content_type: String, body: Vec<u8> },
     OkHtml(String),
-    Slow {
-        delay: Duration,
-    },
+    Slow { delay: Duration },
     Status(u16, String),
 }
 
@@ -102,7 +97,8 @@ async fn spawn_mock_http_server(
                 match behavior {
                     RouteBehavior::Slow { delay } => {
                         tokio::time::sleep(delay).await;
-                        let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let resp =
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(resp.as_bytes()).await;
                     }
                     RouteBehavior::Status(code, ctype) => {
@@ -232,7 +228,8 @@ async fn test_01_youtube_with_noisy_embed_and_segment_candidates_succeeds_fast()
         candidates: vec![
             "https://www.youtube.com/embed/u9lj-c29dxI?list=PL6B3937A5D230E335".to_string(),
             format!("{}/slow.mp4", base_url),
-            "https://rr1---sn-test.googlevideo.com/videoplayback?expire=999999&range=0-1000".to_string(),
+            "https://rr1---sn-test.googlevideo.com/videoplayback?expire=999999&range=0-1000"
+                .to_string(),
             "text/html".to_string(),
             "1280".to_string(),
             "720".to_string(),
@@ -300,7 +297,8 @@ async fn test_02_youtube_cache_hit_skips_slow_candidates_and_returns_under_50ms(
         candidates: vec![
             "https://www.youtube.com/embed/u9lj-c29dxI?list=PL6B3937A5D230E335".to_string(),
             format!("{}/slow.mp4", base_url),
-            "https://rr1---sn-test.googlevideo.com/videoplayback?expire=999999&range=0-1000".to_string(),
+            "https://rr1---sn-test.googlevideo.com/videoplayback?expire=999999&range=0-1000"
+                .to_string(),
             "text/html".to_string(),
             "1280".to_string(),
             "720".to_string(),
@@ -421,17 +419,31 @@ async fn test_04_platform_failure_propagation_not_masked_by_generic_errors() {
 
     // Verify definitive error classifier covers auth/private/rate-limit/unavailable/timeout
     assert!(is_definitive_platform_error("Sign in to confirm your age"));
-    assert!(is_definitive_platform_error("Private video. Sign in if you've been granted access"));
-    assert!(is_definitive_platform_error("HTTP Error 429: Too Many Requests"));
+    assert!(is_definitive_platform_error(
+        "Private video. Sign in if you've been granted access"
+    ));
+    assert!(is_definitive_platform_error(
+        "HTTP Error 429: Too Many Requests"
+    ));
     assert!(is_definitive_platform_error("Video unavailable"));
-    assert!(is_definitive_platform_error("yt-dlp resolution timed out after 26 seconds."));
+    assert!(is_definitive_platform_error(
+        "yt-dlp resolution timed out after 26 seconds."
+    ));
     assert!(!is_definitive_platform_error("Unsupported URL"));
 
     // Domain matcher verification
-    assert!(is_known_platform_domain("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
-    assert!(is_known_platform_domain("https://music.youtube.com/watch?v=dQw4w9WgXcQ"));
-    assert!(is_known_platform_domain("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"));
-    assert!(!is_known_platform_domain("https://notyoutube.com/watch?v=123"));
+    assert!(is_known_platform_domain(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    ));
+    assert!(is_known_platform_domain(
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+    ));
+    assert!(is_known_platform_domain(
+        "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"
+    ));
+    assert!(!is_known_platform_domain(
+        "https://notyoutube.com/watch?v=123"
+    ));
 }
 
 #[tokio::test]
@@ -562,10 +574,13 @@ async fn test_06_generic_page_hls_and_dash_candidates_succeed() {
     handle.abort();
 
     assert_eq!(dash_meta.extractor, "browser_candidate");
-    assert!(dash_meta
-        .formats
-        .iter()
-        .any(|f| f.download_capability == DownloadCapability::NativeDash && f.height == Some(1080)));
+    assert!(
+        dash_meta
+            .formats
+            .iter()
+            .any(|f| f.download_capability == DownloadCapability::NativeDash
+                && f.height == Some(1080))
+    );
 }
 
 #[tokio::test]
@@ -613,7 +628,10 @@ async fn test_07_slow_candidate_endpoint_obeys_bounded_timeout_and_never_hangs()
     let elapsed = t0.elapsed();
     handle.abort();
 
-    assert!(res.is_err(), "Hanging page with no valid streams should error cleanly");
+    assert!(
+        res.is_err(),
+        "Hanging page with no valid streams should error cleanly"
+    );
     assert!(
         hits.load(Ordering::SeqCst) >= 2,
         "Generic candidates should actually be probed before budget timeout"

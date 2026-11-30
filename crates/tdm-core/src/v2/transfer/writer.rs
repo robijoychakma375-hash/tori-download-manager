@@ -49,6 +49,7 @@ impl DurableFileWriter {
             )));
         }
 
+        #[allow(clippy::suspicious_open_options)]
         let file = OpenOptions::new()
             .read(true)
             .write(true)

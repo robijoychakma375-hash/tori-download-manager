@@ -112,14 +112,11 @@ impl HlsTransferCoordinator {
                 // Check for unsupported DRM encryption
                 for seg in &media.segments {
                     if let Some(key) = &seg.key {
-                        match &key.method {
-                            HlsKeyMethod::Unsupported(scheme) => {
-                                return Err(V2Error::UnsupportedResource(format!(
-                                    "Unsupported DRM encryption scheme in HLS: {}",
-                                    scheme
-                                )));
-                            }
-                            _ => {}
+                        if let HlsKeyMethod::Unsupported(scheme) = &key.method {
+                            return Err(V2Error::UnsupportedResource(format!(
+                                "Unsupported DRM encryption scheme in HLS: {}",
+                                scheme
+                            )));
                         }
                     }
                 }
@@ -156,6 +153,7 @@ impl HlsTransferCoordinator {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
 
+        #[allow(clippy::suspicious_open_options)]
         let out_file = Arc::new(Mutex::new(
             tokio::fs::OpenOptions::new()
                 .create(true)

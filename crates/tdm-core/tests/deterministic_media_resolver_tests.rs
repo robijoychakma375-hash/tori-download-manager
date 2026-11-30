@@ -19,7 +19,10 @@ struct LoopbackEnvGuard {
 
 impl LoopbackEnvGuard {
     async fn set(value: Option<&str>) -> Self {
-        let lock = LOOPBACK_ENV_LOCK.get_or_init(|| Mutex::new(())).lock().await;
+        let lock = LOOPBACK_ENV_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .await;
         let previous = std::env::var("TORI_ALLOW_LOOPBACK").ok();
         match value {
             Some(v) => std::env::set_var("TORI_ALLOW_LOOPBACK", v),
@@ -66,8 +69,9 @@ fn test_deterministic_platform_classification_and_url_normalization() {
     assert!(is_known_platform_domain("https://vimeo.com/123456789"));
     assert!(!is_known_platform_domain("https://example.org/video.mp4"));
 
-    let norm = normalize_platform_media_url("https://www.youtube.com/watch?v=jNQXAC9IVRw&feature=share")
-        .expect("normalize youtube URL");
+    let norm =
+        normalize_platform_media_url("https://www.youtube.com/watch?v=jNQXAC9IVRw&feature=share")
+            .expect("normalize youtube URL");
     assert!(norm.contains("jNQXAC9IVRw"));
 
     let k1 = normalize_cache_key("https://www.youtube.com/watch?v=jNQXAC9IVRw&t=12")
@@ -196,7 +200,9 @@ fn test_deterministic_format_parsing_ranking_selector_and_playlist_fixture() {
         format_note: None,
         width: h.map(|v| (v * 16) / 9),
         height: h,
-        resolution_label: h.map(|v| format!("{}p", v)).unwrap_or_else(|| "Audio".to_string()),
+        resolution_label: h
+            .map(|v| format!("{}p", v))
+            .unwrap_or_else(|| "Audio".to_string()),
         fps: Some(30.0),
         vcodec: h.map(|_| "h264".to_string()),
         acodec: Some("aac".to_string()),
@@ -229,15 +235,19 @@ fn test_deterministic_format_parsing_ranking_selector_and_playlist_fixture() {
 #[tokio::test]
 async fn test_deterministic_ssrf_candidate_sanitization_and_html_scraping() {
     let _guard = LoopbackEnvGuard::set(None).await;
-    assert!(validate_safe_media_url("http://169.254.169.254/latest/meta-data/")
-        .await
-        .is_err());
+    assert!(
+        validate_safe_media_url("http://169.254.169.254/latest/meta-data/")
+            .await
+            .is_err()
+    );
     assert!(validate_safe_media_url("http://10.0.0.1/internal.mp4")
         .await
         .is_err());
-    assert!(validate_safe_media_url("file:///C:/Windows/System32/cmd.exe")
-        .await
-        .is_err());
+    assert!(
+        validate_safe_media_url("file:///C:/Windows/System32/cmd.exe")
+            .await
+            .is_err()
+    );
 
     let noisy = vec![
         "https://cdn.example.org/frag-001.m4s".to_string(),
@@ -264,7 +274,10 @@ async fn test_deterministic_ssrf_candidate_sanitization_and_html_scraping() {
     </body></html>"#;
     let scraped = extract_html_media_candidates(html, "https://example.org/watch");
     assert!(scraped.media_urls.iter().any(|u| u.contains("sample.mp4")));
-    assert!(scraped.media_urls.iter().any(|u| u.contains("manifest.m3u8")));
+    assert!(scraped
+        .media_urls
+        .iter()
+        .any(|u| u.contains("manifest.m3u8")));
 }
 
 #[tokio::test]
@@ -294,7 +307,10 @@ async fn test_deterministic_local_loopback_hls_mp4_discovery_and_sqlite_cache() 
                 let line = String::from_utf8_lossy(&buf[..n]);
                 let p = line.split_whitespace().nth(1).unwrap_or("/");
                 let (ct, body): (&str, Vec<u8>) = if p == "/master.m3u8" {
-                    ("application/vnd.apple.mpegurl", hls_body.as_bytes().to_vec())
+                    (
+                        "application/vnd.apple.mpegurl",
+                        hls_body.as_bytes().to_vec(),
+                    )
                 } else if p == "/video.mp4" {
                     ("video/mp4", vec![0u8; 4096])
                 } else {

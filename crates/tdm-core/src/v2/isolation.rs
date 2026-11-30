@@ -67,11 +67,7 @@ impl fmt::Display for IsolationError {
                 )
             }
             Self::DirectoryCreationFailed { path, error } => {
-                write!(
-                    f,
-                    "Failed to create QA directory '{}': {}",
-                    path, error
-                )
+                write!(f, "Failed to create QA directory '{}': {}", path, error)
             }
         }
     }
@@ -154,7 +150,9 @@ impl IsolationConfig {
         let data_dir = if let Some(custom) = data_dir_var {
             PathBuf::from(custom)
         } else {
-            PathBuf::from(r"F:\TORI\qa").join(&profile_id).join("appdata")
+            PathBuf::from(r"F:\TORI\qa")
+                .join(&profile_id)
+                .join("appdata")
         };
 
         // Fail-closed: Verify data_dir does not collide with production
@@ -178,7 +176,9 @@ impl IsolationConfig {
             Self::assert_not_production_webview2(&p)?;
             p
         } else {
-            PathBuf::from(r"F:\TORI\qa").join(&profile_id).join("webview2")
+            PathBuf::from(r"F:\TORI\qa")
+                .join(&profile_id)
+                .join("webview2")
         };
         if !webview2_dir.exists() {
             fs::create_dir_all(&webview2_dir).map_err(|e| {
@@ -195,7 +195,9 @@ impl IsolationConfig {
             Self::assert_not_production_downloads(&p)?;
             p
         } else {
-            PathBuf::from(r"F:\TORI\qa").join(&profile_id).join("downloads")
+            PathBuf::from(r"F:\TORI\qa")
+                .join(&profile_id)
+                .join("downloads")
         };
         if !downloads_dir.exists() {
             fs::create_dir_all(&downloads_dir).map_err(|e| {

@@ -18,7 +18,10 @@ use tdm_core::{Database, DownloadEvent, DownloadManager, EventBus, JobState, Pri
 /// stream and verify multi-gigabyte ranges without allocating multi-GB RAM buffers.
 #[inline]
 fn pattern_byte_at(offset: u64) -> u8 {
-    ((offset.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)) >> 56) as u8
+    ((offset
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407))
+        >> 56) as u8
 }
 
 fn fill_pattern_slice(start_offset: u64, buf: &mut [u8]) {
@@ -150,8 +153,7 @@ async fn start_virtual_range_server(
 async fn test_gate26_1_100mb_full_download_pause_resume_and_sha256() {
     std::env::set_var("TORI_ALLOW_LOOPBACK", "1");
     let size_100mb: u64 = 100 * 1024 * 1024; // 104,857,600 bytes
-    let (port, cancel, _heads, ranges) =
-        start_virtual_range_server(size_100mb, 0, 0, true).await;
+    let (port, cancel, _heads, ranges) = start_virtual_range_server(size_100mb, 0, 0, true).await;
 
     let temp_dir = tempdir().unwrap();
     let db = Database::open(temp_dir.path().join("test_100mb.sqlite")).unwrap();
@@ -164,7 +166,10 @@ async fn test_gate26_1_100mb_full_download_pause_resume_and_sha256() {
         port
     );
     let t_start = Instant::now();
-    let job = manager.create_download(&url, temp_dir.path()).await.unwrap();
+    let job = manager
+        .create_download(&url, temp_dir.path())
+        .await
+        .unwrap();
     assert_eq!(job.total_bytes, Some(size_100mb));
     assert_eq!(job.chunk_count, 16);
 
@@ -247,8 +252,7 @@ async fn test_gate26_1_100mb_full_download_pause_resume_and_sha256() {
 async fn test_gate26_1_1gb_sparse_allocation_and_pause_resume_recovery() {
     std::env::set_var("TORI_ALLOW_LOOPBACK", "1");
     let size_1gb: u64 = 1024 * 1024 * 1024; // 1,073,741,824 bytes
-    let (port, cancel, _heads, _ranges) =
-        start_virtual_range_server(size_1gb, 0, 2, false).await;
+    let (port, cancel, _heads, _ranges) = start_virtual_range_server(size_1gb, 0, 2, false).await;
 
     let temp_dir = tempdir().unwrap();
     let db_path = temp_dir.path().join("test_1gb.sqlite");
@@ -257,7 +261,10 @@ async fn test_gate26_1_1gb_sparse_allocation_and_pause_resume_recovery() {
     let manager = DownloadManager::new(db.clone(), bus).unwrap();
 
     let url = format!("http://127.0.0.1:{}/dataset_1gb.bin", port);
-    let job = manager.create_download(&url, temp_dir.path()).await.unwrap();
+    let job = manager
+        .create_download(&url, temp_dir.path())
+        .await
+        .unwrap();
     assert_eq!(job.total_bytes, Some(size_1gb));
 
     let t0 = Instant::now();
@@ -308,9 +315,9 @@ async fn test_gate26_1_5gb_10gb_50gb_sparse_high_offset_and_gap_verification() {
     std::env::set_var("TORI_ALLOW_SPARSE_OVERCOMMIT", "1");
 
     let sizes: &[(&str, u64)] = &[
-        ("5GB_over_fat32", 5 * 1024 * 1024 * 1024),   // 5,368,709,120 bytes
-        ("10GB_large", 10 * 1024 * 1024 * 1024),      // 10,737,418,240 bytes
-        ("50GB_ultra", 50 * 1024 * 1024 * 1024),      // 53,687,091,200 bytes
+        ("5GB_over_fat32", 5 * 1024 * 1024 * 1024), // 5,368,709,120 bytes
+        ("10GB_large", 10 * 1024 * 1024 * 1024),    // 10,737,418,240 bytes
+        ("50GB_ultra", 50 * 1024 * 1024 * 1024),    // 53,687,091,200 bytes
     ];
 
     for &(label, total_size) in sizes {
@@ -327,7 +334,10 @@ async fn test_gate26_1_5gb_10gb_50gb_sparse_high_offset_and_gap_verification() {
             "http://127.0.0.1:{}/{}.iso?v=1776002&token=signed_{}",
             port, label, label
         );
-        let job = manager.create_download(&url, temp_dir.path()).await.unwrap();
+        let job = manager
+            .create_download(&url, temp_dir.path())
+            .await
+            .unwrap();
         assert_eq!(
             job.total_bytes,
             Some(total_size),
@@ -416,8 +426,7 @@ async fn test_gate26_1_5gb_10gb_50gb_sparse_high_offset_and_gap_verification() {
             );
 
             // Confirm verify_chunks_complete_and_contiguous SUCCEEDS when all 16 chunks cover 0..total_size-1 completely
-            let mut full_chunks =
-                plan_chunks_with_concurrency(&job.id, Some(total_size), true, 16);
+            let mut full_chunks = plan_chunks_with_concurrency(&job.id, Some(total_size), true, 16);
             for c in &mut full_chunks {
                 c.written_bytes = c.end_byte - c.start_byte + 1;
                 c.is_complete = true;
@@ -457,7 +466,7 @@ async fn test_gate26_1_5gb_10gb_50gb_sparse_high_offset_and_gap_verification() {
 async fn test_gate26_1_duplicate_handoff_timeout_coalesces_to_single_job() {
     std::env::set_var("TORI_ALLOW_LOOPBACK", "1");
     let size_50gb: u64 = 54_676_684_800; // Exact size of the user's 50.9 GB file
-    // Simulate a 600ms CDN probe where fallback arrives at 150ms
+                                         // Simulate a 600ms CDN probe where fallback arrives at 150ms
     let (port, cancel, head_count, _range_count) =
         start_virtual_range_server(size_50gb, 600, 10, false).await;
 
@@ -510,8 +519,14 @@ async fn test_gate26_1_duplicate_handoff_timeout_coalesces_to_single_job() {
     let (job2, existed2) = r2.unwrap().unwrap();
 
     assert!(!existed1, "Primary handoff should create the job");
-    assert!(existed2, "Fallback handoff should coalesce into existing job");
-    assert_eq!(job1.id, job2.id, "Both handoffs must resolve to the exact same job_id");
+    assert!(
+        existed2,
+        "Fallback handoff should coalesce into existing job"
+    );
+    assert_eq!(
+        job1.id, job2.id,
+        "Both handoffs must resolve to the exact same job_id"
+    );
     assert_eq!(
         head_count.load(Ordering::SeqCst),
         1,
@@ -519,8 +534,15 @@ async fn test_gate26_1_duplicate_handoff_timeout_coalesces_to_single_job() {
     );
 
     let jobs = db.list_jobs().unwrap();
-    assert_eq!(jobs.len(), 1, "Database must contain exactly 1 download job");
-    assert!(!job1.filename.contains("(1)"), "Filename must not be suffixed with (1)");
+    assert_eq!(
+        jobs.len(),
+        1,
+        "Database must contain exactly 1 download job"
+    );
+    assert!(
+        !job1.filename.contains("(1)"),
+        "Filename must not be suffixed with (1)"
+    );
 
     cancel.cancel();
 }

@@ -1,3 +1,4 @@
+pub mod api;
 pub mod dash;
 pub mod db;
 pub mod engine;
@@ -10,6 +11,7 @@ pub mod torrent;
 pub mod types;
 pub mod v2;
 
+pub use api::{RateLimitConfig, TokenBucketLimiter};
 pub use db::{AsyncDatabase, Database};
 pub use engine::{
     apply_referer, apply_user_agent, is_close_to_tray_enabled_from_settings, playlist_format_ext,

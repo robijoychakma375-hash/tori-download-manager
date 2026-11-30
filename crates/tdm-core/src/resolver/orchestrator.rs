@@ -55,10 +55,7 @@ pub fn redact_url_for_log(raw: &str) -> String {
         let scheme = parsed.scheme();
         if (scheme == "http" || scheme == "https") && parsed.host_str().is_some() {
             let host = parsed.host_str().unwrap_or("");
-            let port_str = parsed
-                .port()
-                .map(|p| format!(":{}", p))
-                .unwrap_or_default();
+            let port_str = parsed.port().map(|p| format!(":{}", p)).unwrap_or_default();
             let path = parsed.path();
             let q_count = parsed.query_pairs().count();
             if q_count > 0 {
@@ -87,7 +84,10 @@ fn is_transient_or_unusable_candidate(parsed: &Url, exclude_platform_pages: bool
         ".png", ".webp", ".gif", ".svg", ".ico", ".css", ".js", ".json", ".xml", ".woff", ".woff2",
         ".ttf", ".otf", ".pdf", ".zip", ".html", ".htm",
     ];
-    if IGNORED_ASSET_EXTS.iter().any(|ext| path_lower.ends_with(ext)) {
+    if IGNORED_ASSET_EXTS
+        .iter()
+        .any(|ext| path_lower.ends_with(ext))
+    {
         return true;
     }
 
@@ -147,9 +147,7 @@ pub fn sanitize_candidate_urls(
         }
 
         let parsed = match Url::parse(trimmed) {
-            Ok(u) if (u.scheme() == "http" || u.scheme() == "https") && u.host_str().is_some() => {
-                u
-            }
+            Ok(u) if (u.scheme() == "http" || u.scheme() == "https") && u.host_str().is_some() => u,
             _ => {
                 report.dropped_non_url += 1;
                 continue;
@@ -932,12 +930,8 @@ impl DiscoveryOrchestrator {
 
         // 2. Bounded candidate probing for generic webpages (or bounded non-definitive platform fallback)
         if !req.candidates.is_empty() && remaining_budget() >= Duration::from_millis(500) {
-            candidate_report = sanitize_candidate_urls(
-                &req.candidates,
-                raw_url,
-                MAX_DISCOVERY_CANDIDATES,
-                true,
-            );
+            candidate_report =
+                sanitize_candidate_urls(&req.candidates, raw_url, MAX_DISCOVERY_CANDIDATES, true);
 
             if !candidate_report.kept.is_empty() {
                 let sweep_budget = remaining_budget().min(CANDIDATE_SWEEP_BUDGET);
@@ -1087,7 +1081,10 @@ impl DiscoveryOrchestrator {
                 return Ok(meta);
             } else if let Ok(Err(e)) = ytdlp_res {
                 let err_msg = e.to_string();
-                if err_msg.contains("DRM") || err_msg.contains("protected") || err_msg.contains("plex.tv") {
+                if err_msg.contains("DRM")
+                    || err_msg.contains("protected")
+                    || err_msg.contains("plex.tv")
+                {
                     return Err(e);
                 }
             }

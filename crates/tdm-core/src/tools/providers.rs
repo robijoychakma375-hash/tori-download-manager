@@ -143,6 +143,7 @@ pub struct ValidatedSignedManifest {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum ManifestFetchOutcome {
     Available(ValidatedSignedManifest),
     NotConfigured,
@@ -225,7 +226,10 @@ pub fn parse_sha256_sums_file(text: &str) -> HashMap<String, String> {
         if hash_lc.len() != 64 || !hash_lc.chars().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
-        let fname = fname_raw.trim().trim_start_matches('*').trim_start_matches("./");
+        let fname = fname_raw
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches("./");
         if !fname.is_empty() {
             map.insert(fname.to_string(), hash_lc);
         }
@@ -235,7 +239,11 @@ pub fn parse_sha256_sums_file(text: &str) -> HashMap<String, String> {
 
 fn normalize_github_digest(digest: Option<&str>) -> Option<String> {
     let raw = digest?.trim();
-    let hex_part = raw.strip_prefix("sha256:").unwrap_or(raw).trim().to_ascii_lowercase();
+    let hex_part = raw
+        .strip_prefix("sha256:")
+        .unwrap_or(raw)
+        .trim()
+        .to_ascii_lowercase();
     if hex_part.len() == 64 && hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(hex_part)
     } else {
@@ -279,10 +287,11 @@ pub async fn fetch_signed_tools_manifest(
         Err(e) => return ManifestFetchOutcome::RejectedSecurity(e.to_string()),
     };
 
-    let client = match build_trusted_http_client(config.http_timeout_secs, config.allow_loopback_http) {
-        Ok(c) => c,
-        Err(e) => return ManifestFetchOutcome::NetworkUnavailable(e.to_string()),
-    };
+    let client =
+        match build_trusted_http_client(config.http_timeout_secs, config.allow_loopback_http) {
+            Ok(c) => c,
+            Err(e) => return ManifestFetchOutcome::NetworkUnavailable(e.to_string()),
+        };
 
     let resp = match client.get(manifest_url.as_str()).send().await {
         Ok(r) => r,
@@ -481,10 +490,11 @@ pub async fn fetch_signed_tools_manifest(
             });
             if client_trusts_dedicated {
                 let sidecar_url_str = format!("{}.tools.sig", manifest_url.as_str());
-                let sidecar_url = match validate_trusted_url(&sidecar_url_str, config.allow_loopback_http) {
-                    Ok(u) => u,
-                    Err(e) => return ManifestFetchOutcome::RejectedSecurity(e.to_string()),
-                };
+                let sidecar_url =
+                    match validate_trusted_url(&sidecar_url_str, config.allow_loopback_http) {
+                        Ok(u) => u,
+                        Err(e) => return ManifestFetchOutcome::RejectedSecurity(e.to_string()),
+                    };
                 let sidecar_resp = match client.get(sidecar_url.as_str()).send().await {
                     Ok(r) => r,
                     Err(e) => {
@@ -500,7 +510,9 @@ pub async fn fetch_signed_tools_manifest(
                             .to_string(),
                     );
                 }
-                if let Err(e) = check_response_status(&sidecar_resp, "TORI dedicated tools manifest signature") {
+                if let Err(e) =
+                    check_response_status(&sidecar_resp, "TORI dedicated tools manifest signature")
+                {
                     return ManifestFetchOutcome::NetworkUnavailable(e.to_string());
                 }
                 let sidecar_text = match sidecar_resp.text().await {
@@ -692,7 +704,10 @@ fn validate_manifest_entry(
     }
 
     if let Some(ref arch) = entry.architecture {
-        if !matches!(arch.to_ascii_lowercase().as_str(), "x86_64" | "amd64" | "x64") {
+        if !matches!(
+            arch.to_ascii_lowercase().as_str(),
+            "x86_64" | "amd64" | "x64"
+        ) {
             return Err(ProviderFetchError::Untrusted(format!(
                 "Manifest entry architecture '{}' is incompatible with Windows x86_64",
                 arch
@@ -814,10 +829,9 @@ pub async fn fetch_ytdlp_candidate(
         .map_err(|e| ProviderFetchError::Network(format!("yt-dlp release check failed: {}", e)))?;
     check_response_status(&resp, "yt-dlp GitHub release API")?;
 
-    let release: GithubRelease = resp
-        .json()
-        .await
-        .map_err(|e| ProviderFetchError::Other(format!("Malformed yt-dlp release metadata: {}", e)))?;
+    let release: GithubRelease = resp.json().await.map_err(|e| {
+        ProviderFetchError::Other(format!("Malformed yt-dlp release metadata: {}", e))
+    })?;
 
     let version = release.tag_name.trim().to_string();
     if version.is_empty() {
@@ -831,7 +845,9 @@ pub async fn fetch_ytdlp_candidate(
         .iter()
         .find(|a| a.name == "yt-dlp.exe")
         .ok_or_else(|| {
-            ProviderFetchError::Other("Official yt-dlp release missing Windows x64 'yt-dlp.exe' asset".to_string())
+            ProviderFetchError::Other(
+                "Official yt-dlp release missing Windows x64 'yt-dlp.exe' asset".to_string(),
+            )
         })?;
     let sums_asset = release
         .assets
@@ -864,12 +880,13 @@ pub async fn fetch_ytdlp_candidate(
         .get(&sums_asset.browser_download_url)
         .send()
         .await
-        .map_err(|e| ProviderFetchError::Network(format!("Failed fetching yt-dlp SHA2-256SUMS: {}", e)))?;
+        .map_err(|e| {
+            ProviderFetchError::Network(format!("Failed fetching yt-dlp SHA2-256SUMS: {}", e))
+        })?;
     check_response_status(&sums_resp, "yt-dlp SHA2-256SUMS")?;
-    let sums_bytes = sums_resp
-        .bytes()
-        .await
-        .map_err(|e| ProviderFetchError::Network(format!("Failed reading yt-dlp SHA2-256SUMS: {}", e)))?;
+    let sums_bytes = sums_resp.bytes().await.map_err(|e| {
+        ProviderFetchError::Network(format!("Failed reading yt-dlp SHA2-256SUMS: {}", e))
+    })?;
 
     let sig_resp = client
         .get(&sig_asset.browser_download_url)
@@ -879,12 +896,9 @@ pub async fn fetch_ytdlp_candidate(
             ProviderFetchError::Network(format!("Failed fetching yt-dlp SHA2-256SUMS.sig: {}", e))
         })?;
     check_response_status(&sig_resp, "yt-dlp SHA2-256SUMS.sig")?;
-    let sig_bytes = sig_resp
-        .bytes()
-        .await
-        .map_err(|e| {
-            ProviderFetchError::Network(format!("Failed reading yt-dlp SHA2-256SUMS.sig: {}", e))
-        })?;
+    let sig_bytes = sig_resp.bytes().await.map_err(|e| {
+        ProviderFetchError::Network(format!("Failed reading yt-dlp SHA2-256SUMS.sig: {}", e))
+    })?;
 
     // Cryptographic publisher authenticity verification (RFC 4880 V4 OpenPGP RSA-4096)
     verify_openpgp_detached_rsa_signature(
@@ -965,10 +979,9 @@ pub async fn fetch_ffmpeg_bundle_candidate(
         .map_err(|e| ProviderFetchError::Network(format!("FFmpeg release check failed: {}", e)))?;
     check_response_status(&resp, "BtbN/FFmpeg-Builds GitHub API")?;
 
-    let release: GithubRelease = resp
-        .json()
-        .await
-        .map_err(|e| ProviderFetchError::Other(format!("Malformed FFmpeg release metadata: {}", e)))?;
+    let release: GithubRelease = resp.json().await.map_err(|e| {
+        ProviderFetchError::Other(format!("Malformed FFmpeg release metadata: {}", e))
+    })?;
 
     // Prefer static GPL win64 zip matching TORI's bundled BtbN win64-gpl package
     let zip_asset = release
@@ -983,13 +996,15 @@ pub async fn fetch_ffmpeg_bundle_candidate(
             })
         })
         .or_else(|| {
-            release.assets.iter().find(|a| {
-                a.name.ends_with("-win64-gpl.zip") && !a.name.contains("shared")
-            })
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.ends_with("-win64-gpl.zip") && !a.name.contains("shared"))
         })
         .ok_or_else(|| {
             ProviderFetchError::Other(
-                "Upstream BtbN/FFmpeg-Builds release missing Windows x64 static GPL zip".to_string(),
+                "Upstream BtbN/FFmpeg-Builds release missing Windows x64 static GPL zip"
+                    .to_string(),
             )
         })?;
 

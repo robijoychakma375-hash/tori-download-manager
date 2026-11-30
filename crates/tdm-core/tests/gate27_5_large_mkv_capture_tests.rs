@@ -194,7 +194,12 @@ async fn test_gate27_5_probe_2_9gb_mkv_and_chunk_planning() {
     assert!(probe.supports_ranges);
 
     // Plan chunks across 8 connections for 2.9 GB file
-    let chunks = tdm_core::engine::planner::plan_chunks_with_concurrency("test-job", probe.total_bytes, probe.supports_ranges, 8);
+    let chunks = tdm_core::engine::planner::plan_chunks_with_concurrency(
+        "test-job",
+        probe.total_bytes,
+        probe.supports_ranges,
+        8,
+    );
     assert_eq!(chunks.len(), 8);
     assert_eq!(chunks[0].start_byte, 0);
     assert_eq!(chunks[7].end_byte, 3_113_851_288);
@@ -273,7 +278,10 @@ async fn test_gate27_5_probe_content_disposition_mkv() {
 #[tokio::test]
 async fn test_gate27_5_probe_signed_query_param_url() {
     let (port, cancel, _) = start_mkv_test_server().await;
-    let url = format!("http://127.0.0.1:{}/api/v2/download.mkv?token=abc123xyz&expires=1794500000", port);
+    let url = format!(
+        "http://127.0.0.1:{}/api/v2/download.mkv?token=abc123xyz&expires=1794500000",
+        port
+    );
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -293,7 +301,10 @@ async fn test_gate27_5_probe_signed_query_param_url() {
 #[tokio::test]
 async fn test_gate27_5_probe_unicode_and_spaces_mkv() {
     let (port, cancel, _) = start_mkv_test_server().await;
-    let url = format!("http://127.0.0.1:{}/%E5%A4%A7%E5%9E%8B%20Video%202.9GB.mkv", port);
+    let url = format!(
+        "http://127.0.0.1:{}/%E5%A4%A7%E5%9E%8B%20Video%202.9GB.mkv",
+        port
+    );
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -328,7 +339,12 @@ async fn test_gate27_5_chunked_streaming_mkv_no_content_length() {
     assert_eq!(probe.total_bytes, None);
 
     // Planner handles indeterminate length
-    let chunks = tdm_core::engine::planner::plan_chunks_with_concurrency("test-chunked", None, probe.supports_ranges, 8);
+    let chunks = tdm_core::engine::planner::plan_chunks_with_concurrency(
+        "test-chunked",
+        None,
+        probe.supports_ranges,
+        8,
+    );
     assert_eq!(chunks.len(), 1);
     assert_eq!(chunks[0].start_byte, 0);
     assert_eq!(chunks[0].end_byte, 0);
@@ -355,7 +371,12 @@ async fn test_gate27_5_server_without_range_support() {
     assert!(!probe.supports_ranges);
 
     // Planner yields 1 chunk for non-range server
-    let chunks = tdm_core::engine::planner::plan_chunks_with_concurrency("test-no-range", probe.total_bytes, false, 8);
+    let chunks = tdm_core::engine::planner::plan_chunks_with_concurrency(
+        "test-no-range",
+        probe.total_bytes,
+        false,
+        8,
+    );
     assert_eq!(chunks.len(), 1);
 
     cancel.cancel();
@@ -375,7 +396,10 @@ async fn test_gate27_5_manager_suggested_filename_and_category_classification() 
     // 1. URL without extension, browser supplies suggested_filename "my_movie_2.9gb.mkv"
     let raw_url = format!("http://127.0.0.1:{}/raw_blob_data", port);
     let dest_dir = manager.resolve_destination_folder("my_movie_2.9gb.mkv", None);
-    assert!(dest_dir.to_string_lossy().ends_with("Video"), "MKV destination must be classified into Video folder");
+    assert!(
+        dest_dir.to_string_lossy().ends_with("Video"),
+        "MKV destination must be classified into Video folder"
+    );
 
     let (job, already_existed) = manager
         .create_or_coalesce_download_with_filename(

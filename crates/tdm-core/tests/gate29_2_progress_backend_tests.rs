@@ -104,7 +104,14 @@ async fn test_completion_options_and_job_speed_limit_persistence_and_cleanup() {
     let (port, cancel) = start_range_server(payload).await;
     let url = format!("http://127.0.0.1:{}/sample.bin", port);
     let job = mgr
-        .create_download_with_all_options_scheduled(&url, tmp.path(), Priority::Normal, None, None, None)
+        .create_download_with_all_options_scheduled(
+            &url,
+            tmp.path(),
+            Priority::Normal,
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
 
@@ -129,7 +136,11 @@ async fn test_completion_options_and_job_speed_limit_persistence_and_cleanup() {
     mgr.delete_download(&job.id, true).unwrap();
     assert_eq!(mgr.job_speed_limit(&job.id), 0);
     let after_del = mgr.get_completion_options(&job.id);
-    assert!(!after_del.close_on_complete && !after_del.notify_on_complete && !after_del.open_on_complete);
+    assert!(
+        !after_del.close_on_complete
+            && !after_del.notify_on_complete
+            && !after_del.open_on_complete
+    );
 
     cancel.cancel();
 }
@@ -146,12 +157,23 @@ async fn test_per_download_speed_limiter_throttles_without_affecting_global() {
     let (port, cancel) = start_range_server(payload.clone()).await;
     let url = format!("http://127.0.0.1:{}/limited.bin", port);
     let job = mgr
-        .create_download_with_all_options_scheduled(&url, tmp.path(), Priority::Normal, None, None, None)
+        .create_download_with_all_options_scheduled(
+            &url,
+            tmp.path(),
+            Priority::Normal,
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
 
     mgr.set_job_speed_limit(&job.id, 200_000).unwrap();
-    assert_eq!(mgr.speed_limit(), 0, "Global limiter must remain unlimited (0)");
+    assert_eq!(
+        mgr.speed_limit(),
+        0,
+        "Global limiter must remain unlimited (0)"
+    );
 
     let started = Instant::now();
     mgr.start_download(&job.id).unwrap();
@@ -180,7 +202,10 @@ async fn test_per_download_speed_limiter_throttles_without_affecting_global() {
         "Per-download limiter (200 KB/s on 700 KB) should throttle duration (>=1.8s), got {:.2}s",
         elapsed.as_secs_f64()
     );
-    assert!(saw_active_details, "Live status details must report >0 active connections during transfer");
+    assert!(
+        saw_active_details,
+        "Live status details must report >0 active connections during transfer"
+    );
 
     let disk_bytes = std::fs::read(&job.target_path).unwrap();
     assert_eq!(disk_bytes.len(), payload.len());
@@ -202,11 +227,25 @@ async fn test_start_and_queued_promotion_emit_open_progress_window_uniformly() {
     let url1 = format!("http://127.0.0.1:{}/job1.bin", port);
     let url2 = format!("http://127.0.0.1:{}/job2.bin", port);
     let job1 = mgr
-        .create_download_with_all_options_scheduled(&url1, tmp.path(), Priority::Normal, None, None, None)
+        .create_download_with_all_options_scheduled(
+            &url1,
+            tmp.path(),
+            Priority::Normal,
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let job2 = mgr
-        .create_download_with_all_options_scheduled(&url2, tmp.path(), Priority::Normal, None, None, None)
+        .create_download_with_all_options_scheduled(
+            &url2,
+            tmp.path(),
+            Priority::Normal,
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
 

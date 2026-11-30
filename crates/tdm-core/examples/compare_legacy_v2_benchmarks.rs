@@ -18,13 +18,16 @@ async fn main() {
     println!("   CONTROLLED LOCAL SYNTHETIC BENCHMARKS: LEGACY (v1.0.9) vs DOWNLOAD SYSTEM V2");
     println!("==========================================================================================");
 
-    let sizes = vec![
-        ("10 MB", 10 * 1024 * 1024),
-        ("50 MB", 50 * 1024 * 1024),
-    ];
+    let sizes = vec![("10 MB", 10 * 1024 * 1024), ("50 MB", 50 * 1024 * 1024)];
 
-    println!("{:<10} | {:<12} | {:<16} | {:<16} | {:<12}", "Payload", "Engine", "Wall-Clock (s)", "Throughput MB/s", "Integrity");
-    println!("{:-<10}-|-{:-<12}-|-{:-<16}-|-{:-<16}-|-{:-<12}", "", "", "", "", "");
+    println!(
+        "{:<10} | {:<12} | {:<16} | {:<16} | {:<12}",
+        "Payload", "Engine", "Wall-Clock (s)", "Throughput MB/s", "Integrity"
+    );
+    println!(
+        "{:-<10}-|-{:-<12}-|-{:-<16}-|-{:-<16}-|-{:-<12}",
+        "", "", "", "", ""
+    );
 
     for (label, size) in sizes {
         // Generate pseudo-random deterministic payload
@@ -64,7 +67,14 @@ async fn main() {
         let dur_legacy = t_start_legacy.elapsed().as_secs_f64();
         let speed_legacy = (size as f64 / 1_048_576.0) / dur_legacy;
 
-        println!("{:<10} | {:<12} | {:<16.3} | {:<16.2} | {:<12}", label, "Legacy", dur_legacy, speed_legacy, if legacy_ok { "PASS" } else { "FAIL" });
+        println!(
+            "{:<10} | {:<12} | {:<16.3} | {:<16.2} | {:<12}",
+            label,
+            "Legacy",
+            dur_legacy,
+            speed_legacy,
+            if legacy_ok { "PASS" } else { "FAIL" }
+        );
 
         // --- Benchmark V2 Engine ---
         let tmp_v2 = tempdir().unwrap();
@@ -103,7 +113,17 @@ async fn main() {
         let dur_v2 = t_start_v2.elapsed().as_secs_f64();
         let speed_v2 = (size as f64 / 1_048_576.0) / dur_v2;
 
-        println!("{:<10} | {:<12} | {:<16.3} | {:<16.2} | {:<12}", label, "V2", dur_v2, speed_v2, if v2_ok { "PASS" } else { "FAIL" });
-        println!("{:-<10}-|-{:-<12}-|-{:-<16}-|-{:-<16}-|-{:-<12}", "", "", "", "", "");
+        println!(
+            "{:<10} | {:<12} | {:<16.3} | {:<16.2} | {:<12}",
+            label,
+            "V2",
+            dur_v2,
+            speed_v2,
+            if v2_ok { "PASS" } else { "FAIL" }
+        );
+        println!(
+            "{:-<10}-|-{:-<12}-|-{:-<16}-|-{:-<16}-|-{:-<12}",
+            "", "", "", "", ""
+        );
     }
 }

@@ -93,7 +93,7 @@ mod win_fs {
         let mut fs_name_buf = [0u16; 64];
         let ok = unsafe {
             GetVolumeInformationByHandleW(
-                file.as_raw_handle() as *mut std::ffi::c_void,
+                file.as_raw_handle(),
                 std::ptr::null_mut(),
                 0,
                 std::ptr::null_mut(),
@@ -145,7 +145,7 @@ mod win_fs {
         let mut bytes_returned: u32 = 0;
         let ok = unsafe {
             DeviceIoControl(
-                file.as_raw_handle() as *mut std::ffi::c_void,
+                file.as_raw_handle(),
                 FSCTL_SET_SPARSE,
                 std::ptr::null(),
                 0,
@@ -493,7 +493,11 @@ pub fn verify_chunks_complete_and_contiguous(
                 if c.written_bytes != expected_chunk_len {
                     return Err(EngineError::DiskWrite(format!(
                         "Chunk {} incomplete: written_bytes={} but range {}..={} requires {} bytes",
-                        c.chunk_index, c.written_bytes, c.start_byte, c.end_byte, expected_chunk_len
+                        c.chunk_index,
+                        c.written_bytes,
+                        c.start_byte,
+                        c.end_byte,
+                        expected_chunk_len
                     )));
                 }
                 expected_next_start = c.end_byte.saturating_add(1);

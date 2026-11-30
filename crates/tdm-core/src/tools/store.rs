@@ -29,7 +29,10 @@ pub fn load_settings(db: &Database) -> ExternalToolsSettings {
         .unwrap_or_default()
 }
 
-pub fn save_settings(db: &Database, settings: &ExternalToolsSettings) -> Result<ExternalToolsSettings> {
+pub fn save_settings(
+    db: &Database,
+    settings: &ExternalToolsSettings,
+) -> Result<ExternalToolsSettings> {
     let normalized = settings.clone().normalized();
     let json = serde_json::to_string(&normalized)
         .map_err(|e| crate::error::EngineError::Other(e.to_string()))?;

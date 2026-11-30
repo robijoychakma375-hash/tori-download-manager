@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tdm_core::{Database, DownloadManager, EventBus, Priority};
 
 pub mod ipc;
+pub mod pipe_acl;
 pub mod protocol;
 pub mod registry;
 pub mod server;
@@ -45,21 +46,9 @@ pub async fn run() -> io::Result<()> {
             ) -> i32;
         }
         unsafe {
-            let _ = SetHandleInformation(
-                io::stdin().as_raw_handle() as *mut std::ffi::c_void,
-                HANDLE_FLAG_INHERIT,
-                0,
-            );
-            let _ = SetHandleInformation(
-                io::stdout().as_raw_handle() as *mut std::ffi::c_void,
-                HANDLE_FLAG_INHERIT,
-                0,
-            );
-            let _ = SetHandleInformation(
-                io::stderr().as_raw_handle() as *mut std::ffi::c_void,
-                HANDLE_FLAG_INHERIT,
-                0,
-            );
+            let _ = SetHandleInformation(io::stdin().as_raw_handle(), HANDLE_FLAG_INHERIT, 0);
+            let _ = SetHandleInformation(io::stdout().as_raw_handle(), HANDLE_FLAG_INHERIT, 0);
+            let _ = SetHandleInformation(io::stderr().as_raw_handle(), HANDLE_FLAG_INHERIT, 0);
         }
     }
 
@@ -125,10 +114,7 @@ pub async fn run() -> io::Result<()> {
             match ipc::forward_to_persistent_engine(&msg).await {
                 Ok(r) => r,
                 Err(e) => {
-                    eprintln!(
-                        "[TORI Native Host] IPC forward error: {}",
-                        e
-                    );
+                    eprintln!("[TORI Native Host] IPC forward error: {}", e);
                     if is_open_playlist {
                         has_ipc = ipc::ensure_engine_running().await;
                         if has_ipc {
@@ -198,6 +184,13 @@ pub async fn handle_message(
             status: "ok".to_string(),
             action: "pong".to_string(),
             version: Some("2.0.0".to_string()),
+            protocol_version: Some(2),
+            capabilities: Some(serde_json::json!({
+                "v2_formats": true,
+                "audio_extract": true,
+                "stage_progress": true,
+                "mix_warning": true,
+            })),
             message: Some("TORI Download Manager native host is active and responsive".to_string()),
             supported: Some(vec![
                 "http".to_string(),
@@ -336,15 +329,23 @@ pub async fn handle_message(
 
         "delete_download" => {
             if let Some(id) = msg.job_id {
-                let _ = manager.delete_download(&id, false);
-                NativeResponse {
-                    status: "ok".to_string(),
-                    action: "delete_download".to_string(),
-                    job_id: Some(id),
-                    state: Some("deleted".to_string()),
-                    version: Some("1.0.1".to_string()),
-                    message: Some("Download deleted".to_string()),
-                    ..Default::default()
+                match manager.delete_download(&id, false) {
+                    Ok(_) => NativeResponse {
+                        status: "ok".to_string(),
+                        action: "delete_download".to_string(),
+                        job_id: Some(id),
+                        state: Some("deleted".to_string()),
+                        version: Some("2.0.0".to_string()),
+                        message: Some("Download deleted".to_string()),
+                        ..Default::default()
+                    },
+                    Err(e) => NativeResponse {
+                        status: "error".to_string(),
+                        action: "delete_download".to_string(),
+                        job_id: Some(id),
+                        message: Some(format!("Failed to delete download: {}", e)),
+                        ..Default::default()
+                    },
                 }
             } else {
                 NativeResponse {
@@ -396,9 +397,7 @@ pub async fn handle_message(
 
             let trimmed_url = raw_url.trim();
 
-            let is_supported_scheme = trimmed_url.starts_with("http://")
-                || trimmed_url.starts_with("https://")
-                || trimmed_url.starts_with("magnet:")
+            let is_legacy_protocol = trimmed_url.starts_with("magnet:")
                 || trimmed_url.starts_with("rtsp://")
                 || trimmed_url.starts_with("rtmp://")
                 || trimmed_url.starts_with("rtmps://")
@@ -409,13 +408,37 @@ pub async fn handle_message(
                 || trimmed_url.starts_with("mms://")
                 || trimmed_url.starts_with("mmsh://");
 
-            if !is_supported_scheme {
+            let is_http_protocol = trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://");
+
+            if !is_http_protocol && !is_legacy_protocol {
                 return NativeResponse {
                     status: "error".to_string(),
                     action: "start_download".to_string(),
                     message: Some("Only http:// and https:// (or magnet:/live streams) URLs can be downloaded directly. Blob, data, and file URLs are rejected.".to_string()),
                     ..Default::default()
                 };
+            }
+
+            // Authoritative V2 URL validation for HTTP/HTTPS intakes
+            if is_http_protocol {
+                let policy = if std::env::var("CARGO_MANIFEST_DIR").is_ok()
+                    || std::env::var("TORI_ALLOW_LOOPBACK")
+                        .map(|v| v.trim() == "1")
+                        .unwrap_or(false)
+                    || std::env::var("TORI_QA_PROFILE").is_ok()
+                {
+                    tdm_core::v2::UrlSecurityPolicy::IsolatedLoopbackTest
+                } else {
+                    tdm_core::v2::UrlSecurityPolicy::from_env()
+                };
+                if let Err(e) = tdm_core::v2::DownloadInputController::validate_and_classify(trimmed_url, policy) {
+                    return NativeResponse {
+                        status: "error".to_string(),
+                        action: "start_download".to_string(),
+                        message: Some(format!("URL validation failed: {}", e)),
+                        ..Default::default()
+                    };
+                }
             }
 
             if let Some(ref d) = msg.destination {
@@ -468,6 +491,13 @@ pub async fn handle_message(
                     if job.state == tdm_core::JobState::Queued {
                         let _ = manager.start_download(&job.id);
                     }
+                    let stage_str = db
+                        .get_task_v2(&job.id)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.stage.as_str().to_string())
+                        .or_else(|| Some("queued".to_string()));
+
                     if already_existed {
                         return NativeResponse {
                             status: "already_exists".to_string(),
@@ -475,6 +505,7 @@ pub async fn handle_message(
                             job_id: Some(job.id),
                             filename: Some(job.filename),
                             state: Some(job.state.as_str().to_string()),
+                            stage: stage_str,
                             message: Some(format!(
                                 "Job for this URL already exists (state: {})",
                                 job.state.as_str()
@@ -488,6 +519,7 @@ pub async fn handle_message(
                         job_id: Some(job.id),
                         filename: Some(job.filename),
                         state: Some(job.state.as_str().to_string()),
+                        stage: stage_str,
                         message: Some(if job.state == tdm_core::JobState::Scheduled {
                             "Download scheduled successfully".to_string()
                         } else {
@@ -561,13 +593,21 @@ pub async fn handle_message(
 
         "pause_download" => {
             if let Some(id) = msg.job_id {
-                let _ = manager.pause_download(&id);
-                NativeResponse {
-                    status: "ok".to_string(),
-                    action: "pause_download".to_string(),
-                    job_id: Some(id),
-                    state: Some("paused".to_string()),
-                    ..Default::default()
+                match manager.pause_download(&id) {
+                    Ok(_) => NativeResponse {
+                        status: "ok".to_string(),
+                        action: "pause_download".to_string(),
+                        job_id: Some(id),
+                        state: Some("paused".to_string()),
+                        ..Default::default()
+                    },
+                    Err(e) => NativeResponse {
+                        status: "error".to_string(),
+                        action: "pause_download".to_string(),
+                        job_id: Some(id),
+                        message: Some(format!("Failed to pause download: {}", e)),
+                        ..Default::default()
+                    },
                 }
             } else {
                 NativeResponse {
@@ -581,13 +621,21 @@ pub async fn handle_message(
 
         "resume_download" => {
             if let Some(id) = msg.job_id {
-                let _ = manager.resume_download(&id);
-                NativeResponse {
-                    status: "ok".to_string(),
-                    action: "resume_download".to_string(),
-                    job_id: Some(id),
-                    state: Some("downloading".to_string()),
-                    ..Default::default()
+                match manager.resume_download(&id) {
+                    Ok(_) => NativeResponse {
+                        status: "ok".to_string(),
+                        action: "resume_download".to_string(),
+                        job_id: Some(id),
+                        state: Some("downloading".to_string()),
+                        ..Default::default()
+                    },
+                    Err(e) => NativeResponse {
+                        status: "error".to_string(),
+                        action: "resume_download".to_string(),
+                        job_id: Some(id),
+                        message: Some(format!("Failed to resume download: {}", e)),
+                        ..Default::default()
+                    },
                 }
             } else {
                 NativeResponse {
@@ -601,13 +649,21 @@ pub async fn handle_message(
 
         "cancel_download" => {
             if let Some(id) = msg.job_id {
-                let _ = manager.cancel_download(&id);
-                NativeResponse {
-                    status: "ok".to_string(),
-                    action: "cancel_download".to_string(),
-                    job_id: Some(id),
-                    state: Some("cancelled".to_string()),
-                    ..Default::default()
+                match manager.cancel_download(&id) {
+                    Ok(_) => NativeResponse {
+                        status: "ok".to_string(),
+                        action: "cancel_download".to_string(),
+                        job_id: Some(id),
+                        state: Some("cancelled".to_string()),
+                        ..Default::default()
+                    },
+                    Err(e) => NativeResponse {
+                        status: "error".to_string(),
+                        action: "cancel_download".to_string(),
+                        job_id: Some(id),
+                        message: Some(format!("Failed to cancel download: {}", e)),
+                        ..Default::default()
+                    },
                 }
             } else {
                 NativeResponse {

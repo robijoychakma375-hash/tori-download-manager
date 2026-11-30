@@ -122,6 +122,7 @@ impl TransferSession {
     /// 2. Replaces cancellation token with a fresh uncancelled token.
     /// 3. Resets draining flag.
     /// 4. Transitions stage to `DOWNLOADING`.
+    ///
     /// Returns the new active `RunId`.
     pub async fn initiate_resume(&self) -> Result<RunId, V2Error> {
         let current = self.active_run_id();
