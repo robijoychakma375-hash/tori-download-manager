@@ -27,6 +27,7 @@ mod tests {
         );
 
         let sddl = pipe_acl::build_pipe_security_descriptor_sddl().expect("failed to build SDDL");
+        println!("RUNTIME_ACTUAL_SDDL: {}", sddl);
         assert!(
             sddl.contains(&sid),
             "SDDL '{}' must contain user SID '{}'",
@@ -38,6 +39,7 @@ mod tests {
     #[test]
     fn test_pipe_02_sddl_grants_system_full_control() {
         let sddl = pipe_acl::build_pipe_security_descriptor_sddl().expect("failed to build SDDL");
+        println!("RUNTIME_ACTUAL_SDDL: {}", sddl);
         assert!(
             sddl.contains("(A;;GA;;;SY)"),
             "SDDL must grant generic all (GA) to SYSTEM (SY): {}",
@@ -48,6 +50,7 @@ mod tests {
     #[test]
     fn test_pipe_03_sddl_contains_protected_dacl_flag() {
         let sddl = pipe_acl::build_pipe_security_descriptor_sddl().expect("failed to build SDDL");
+        println!("RUNTIME_ACTUAL_SDDL: {}", sddl);
         assert!(
             sddl.starts_with("D:P"),
             "SDDL must start with D:P (DACL protected against inheritance): {}",
