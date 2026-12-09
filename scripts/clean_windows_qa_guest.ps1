@@ -220,7 +220,10 @@ if ((-not $DryRunValidation.IsPresent) -and ($preFailCount -eq 0)) {
         $prevProc = Start-Process -FilePath $PreviousInstallerPath -ArgumentList "/S" -PassThru
         $donePrev = $prevProc.WaitForExit($PerTestTimeoutSec * 1000)
         if (-not $donePrev) { try { $prevProc.Kill() } catch {} }
+        $prevExit = if ($donePrev) { $prevProc.ExitCode } else { 124 }
         $prevOk = $donePrev -and ($prevProc.ExitCode -eq 0) -and (Test-Path $exePath)
+        $seedOk = $false
+        $seedDetail = ""
         if ($prevOk) {
             $pa = Start-Process -FilePath $exePath -ArgumentList "--minimized" -PassThru
             Start-Sleep -Seconds 5
@@ -228,28 +231,56 @@ if ((-not $DryRunValidation.IsPresent) -and ($preFailCount -eq 0)) {
                 $prevLivePid = $pa.Id
                 $prevLiveProc = $pa
             }
+            for ($dbWait = 0; $dbWait -lt 10 -and -not (Test-Path $dbPath); $dbWait++) {
+                Start-Sleep -Seconds 1
+            }
             if ((Test-Path $dbPath) -and (Get-Command python -ErrorAction SilentlyContinue)) {
                 $pySeed = @'
 import json, sqlite3, sys
-c = sqlite3.connect(sys.argv[1], timeout=10.0)
-c.execute("DELETE FROM engine_settings WHERE key='single_theme_migrated_v2'")
-legacy_cfg = {"con": 10, "theme": "light", "accent": "ocean", "motion": True, "closeToTray": True}
-c.execute("INSERT OR REPLACE INTO engine_settings (key, value) VALUES ('app_settings', ?)", (json.dumps(legacy_cfg),))
-c.execute("INSERT OR REPLACE INTO downloads (id, url, filename, state, target_path, total_bytes, downloaded_bytes) VALUES ('cwqa-upg-keep', 'https://example.invalid/keep.bin', 'keep.bin', 'completed', 'C:\\\\temp\\\\keep.bin', 1024, 1024)")
-c.execute("INSERT OR REPLACE INTO downloads (id, url, filename, state, target_path, total_bytes, downloaded_bytes) VALUES ('cwqa-upg-part', 'https://example.invalid/part.bin', 'part.bin', 'paused', 'C:\\\\temp\\\\part.bin', 2048, 1024)")
-c.commit()
-c.close()
+try:
+    c = sqlite3.connect(sys.argv[1], timeout=15.0)
+    c.execute("DELETE FROM engine_settings WHERE key='single_theme_migrated_v2'")
+    legacy_cfg = {"con": 10, "theme": "light", "accent": "ocean", "motion": True, "closeToTray": True}
+    c.execute("INSERT OR REPLACE INTO engine_settings (key, value) VALUES ('app_settings', ?)", (json.dumps(legacy_cfg),))
+    now = "2026-12-09T00:00:00Z"
+    c.execute(
+        "INSERT OR REPLACE INTO downloads (id, url, filename, state, target_path, temp_path, total_bytes, downloaded_bytes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ('cwqa-upg-keep', 'https://example.invalid/keep.bin', 'keep.bin', 'completed', 'C:\\temp\\keep.bin', 'C:\\temp\\keep.bin.tdm-part', 1024, 1024, now, now)
+    )
+    c.execute(
+        "INSERT OR REPLACE INTO downloads (id, url, filename, state, target_path, temp_path, total_bytes, downloaded_bytes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ('cwqa-upg-part', 'https://example.invalid/part.bin', 'part.bin', 'paused', 'C:\\temp\\part.bin', 'C:\\temp\\part.bin.tdm-part', 2048, 1024, now, now)
+    )
+    c.commit()
+    c.close()
+    print("SEED_OK")
+except Exception as exc:
+    sys.stderr.write(f"SEED_ERROR:{type(exc).__name__}:{exc}\n")
+    sys.exit(1)
 '@
-                $pySeed | & python - $dbPath 2>&1 | Out-Null
+                $prevEapSeed = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+                $seedOut = ($pySeed | & python - $dbPath 2>&1 | Out-String).Trim()
+                $seedExit = $LASTEXITCODE
+                $ErrorActionPreference = $prevEapSeed
+                $seedOk = ($seedExit -eq 0) -and ($seedOut -match "SEED_OK")
+                if (-not $seedOk) {
+                    $seedOneLine = ($seedOut -replace '[\r\n]+', ' ').Trim()
+                    if ($seedOneLine.Length -gt 240) { $seedOneLine = $seedOneLine.Substring(0, 240) + "..." }
+                    $seedDetail = "pyExit=$seedExit; $seedOneLine"
+                }
+            } else {
+                $seedDetail = "dbExists=$(Test-Path $dbPath), hasPython=$([bool](Get-Command python -ErrorAction SilentlyContinue))"
             }
         }
         New-Item -ItemType Directory -Force -Path $appDataDir | Out-Null
         Set-Content -Path $upgradePartialPath -Value ("TORI_UPG_SEED_" + ("B" * 1024)) -NoNewline -Encoding ASCII
         $upgradePartialHash = (Get-FileHash $upgradePartialPath -Algorithm SHA256).Hash.ToLower()
         $swU.Stop()
+        $upg01Ok = $prevOk -and (Test-Path $dbPath) -and [bool]$prevLivePid -and $seedOk
+        $upg01Detail = "baselineExit=$prevExit, activePid=$prevLivePid, seedOk=$seedOk" + $(if (-not $seedOk -and $seedDetail) { ", seedErr=$seedDetail" } else { "" })
         Record-Case -Suite "upgrade" -Id "CWQA-UPG-01" -Name "Baseline prior version installed & left active for Process Guard upgrade" `
-            -Status $(if ($prevOk -and (Test-Path $dbPath) -and $prevLivePid) { "PASS" } else { "FAIL" }) -DurationMs $swU.ElapsedMilliseconds `
-            -ExitCode $(if ($donePrev) { $prevProc.ExitCode } else { 124 }) -Detail "baselineExit=$($prevProc.ExitCode), activePid=$prevLivePid"
+            -Status $(if ($upg01Ok) { "PASS" } else { "FAIL" }) -DurationMs $swU.ElapsedMilliseconds `
+            -ExitCode $(if ($upg01Ok) { 0 } elseif ($prevExit -ne 0) { $prevExit } else { 1 }) -Detail $upg01Detail
     } else {
         Record-Case -Suite "upgrade" -Id "CWQA-UPG-01" -Name "In-place upgrade baseline (not requested)" -Status "NOT_TESTED" -Detail "Pass -PreviousInstallerPath to run upgrade smoke"
     }
@@ -275,21 +306,46 @@ c.close()
 
     if ($upgradePartialHash) {
         $postHash = (Get-FileHash $upgradePartialPath -Algorithm SHA256).Hash.ToLower()
-        $rowsPreserved = $true
+        $rowsPreserved = $false
+        $upgPyErr = ""
         if ((Test-Path $dbPath) -and (Get-Command python -ErrorAction SilentlyContinue)) {
             $pyPostUpg = @'
 import json, sqlite3, sys
-c = sqlite3.connect(sys.argv[1], timeout=10.0)
-rows = {r[0]: r[1] for r in c.execute("SELECT id, state FROM downloads WHERE id IN ('cwqa-upg-keep', 'cwqa-upg-part')")}
-c.close()
-print(json.dumps({"ok": rows.get("cwqa-upg-keep") == "completed" and rows.get("cwqa-upg-part") == "paused", "rows": rows}))
+try:
+    c = sqlite3.connect(sys.argv[1], timeout=15.0)
+    rows = {r[0]: r[1] for r in c.execute("SELECT id, state FROM downloads WHERE id IN ('cwqa-upg-keep', 'cwqa-upg-part')")}
+    c.close()
+    print(json.dumps({"ok": rows.get("cwqa-upg-keep") == "completed" and rows.get("cwqa-upg-part") == "paused", "rows": rows}))
+except Exception as exc:
+    sys.stderr.write(f"POST_UPG_ERROR:{type(exc).__name__}:{exc}\n")
+    sys.exit(1)
 '@
+            $prevEapUpg = $ErrorActionPreference; $ErrorActionPreference = "Continue"
             $upgRowsOut = ($pyPostUpg | & python - $dbPath 2>&1 | Out-String).Trim()
-            $rowsPreserved = ($LASTEXITCODE -eq 0) -and (($upgRowsOut | ConvertFrom-Json).ok -eq $true)
+            $upgPyExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEapUpg
+            if ($upgPyExit -eq 0 -and $upgRowsOut) {
+                try {
+                    $parsedUpg = $upgRowsOut | ConvertFrom-Json
+                    $rowsPreserved = ($parsedUpg.ok -eq $true)
+                    if (-not $rowsPreserved) {
+                        $upgPyErr = ($upgRowsOut -replace '[\r\n]+', ' ')
+                    }
+                } catch {
+                    $upgPyErr = "jsonParseErr=$($_.Exception.Message); out=$($upgRowsOut -replace '[\r\n]+', ' ')"
+                }
+            } else {
+                $oneLineErr = ($upgRowsOut -replace '[\r\n]+', ' ').Trim()
+                if ($oneLineErr.Length -gt 240) { $oneLineErr = $oneLineErr.Substring(0, 240) + "..." }
+                $upgPyErr = "pyExit=$upgPyExit; $oneLineErr"
+            }
+        } else {
+            $upgPyErr = "dbExists=$(Test-Path $dbPath), hasPython=$([bool](Get-Command python -ErrorAction SilentlyContinue))"
         }
-        $upgOk = ($postHash -eq $upgradePartialHash) -and (Test-Path $dbPath) -and $rowsPreserved
+        $upgOk = $seedOk -and ($postHash -eq $upgradePartialHash) -and (Test-Path $dbPath) -and $rowsPreserved
+        $upg02Detail = "seedOk=$seedOk, partialIntact=$($postHash -eq $upgradePartialHash), rowsIntact=$rowsPreserved" + $(if ($upgPyErr) { ", dbDetail=$upgPyErr" } else { "" })
         Record-Case -Suite "upgrade" -Id "CWQA-UPG-02" -Name "In-place NSIS upgrade preserves SQLite rows & .tdm-part" `
-            -Status $(if ($upgOk) { "PASS" } else { "FAIL" }) -ExitCode $(if ($upgOk) { 0 } else { 1 }) -Detail "partialIntact=$($postHash -eq $upgradePartialHash), rowsIntact=$rowsPreserved"
+            -Status $(if ($upgOk) { "PASS" } else { "FAIL" }) -ExitCode $(if ($upgOk) { 0 } else { 1 }) -Detail $upg02Detail
     }
 
     # WebView2 Check
@@ -404,23 +460,34 @@ Promise.all([0,1,2,3].map(() => callPair(hostBin))).then((r) => {
     if ($dbExists -and (Get-Command python -ErrorAction SilentlyContinue)) {
         $pyDbScript = @'
 import json, sqlite3, sys
-c = sqlite3.connect(sys.argv[1], timeout=10.0)
-ic = [r[0] for r in c.execute("PRAGMA integrity_check")]
-tbls = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-st = dict(c.execute("SELECT key, value FROM engine_settings")) if "engine_settings" in tbls else {}
-print(json.dumps({"ic": ic, "hasApp": ("app_settings" in st), "hasTools": ("external_tools_registry" in tbls)}))
+try:
+    c = sqlite3.connect(sys.argv[1], timeout=15.0)
+    ic = [r[0] for r in c.execute("PRAGMA integrity_check")]
+    tbls = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    st = dict(c.execute("SELECT key, value FROM engine_settings")) if "engine_settings" in tbls else {}
+    c.close()
+    print(json.dumps({"ic": ic, "hasApp": ("app_settings" in st), "hasTools": ("external_tools_registry" in tbls)}))
+except Exception as exc:
+    sys.stderr.write(f"DB_CHECK_ERROR:{type(exc).__name__}:{exc}\n")
+    sys.exit(1)
 '@
         $prevEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
         $pyOut = ($pyDbScript | & python - $dbPath 2>&1 | Out-String).Trim()
         $pyCode = $LASTEXITCODE
         $ErrorActionPreference = $prevEap
         if ($pyCode -eq 0 -and $pyOut) {
-            $parsedDb = $pyOut | ConvertFrom-Json
-            $dbIntegrity = ($parsedDb.ic -join ",")
-            $toolsTbl = [bool]$parsedDb.hasTools
-            $appSet = [bool]$parsedDb.hasApp
+            try {
+                $parsedDb = $pyOut | ConvertFrom-Json
+                $dbIntegrity = ($parsedDb.ic -join ",")
+                $toolsTbl = [bool]$parsedDb.hasTools
+                $appSet = [bool]$parsedDb.hasApp
+            } catch {
+                $dbIntegrity = "json_parse_error: $($_.Exception.Message)"
+            }
         } else {
-            $dbIntegrity = "python_error(exit=$pyCode)"
+            $oneLineDbErr = ($pyOut -replace '[\r\n]+', ' ').Trim()
+            if ($oneLineDbErr.Length -gt 200) { $oneLineDbErr = $oneLineDbErr.Substring(0, 200) + "..." }
+            $dbIntegrity = "python_error(exit=$pyCode): $oneLineDbErr"
         }
     }
     Record-Case -Suite "persistence" -Id "CWQA-05" -Name "SQLite initialized with PRAGMA integrity_check=ok" `
@@ -491,52 +558,105 @@ srv.listen(0, '127.0.0.1', () => {
     }
 
     Stop-Process -Id $appProc.Id -Force -ErrorAction SilentlyContinue
+    try { [void]$appProc.WaitForExit(5000) } catch {}
     Start-Sleep -Seconds 2
 
     # Bundled Tools (yt-dlp, FFmpeg, FFprobe)
-    $ytVer = (& (Join-Path $installDir "bin\yt-dlp.exe") --version 2>&1 | Out-String).Trim()
-    $ytOk = ($LASTEXITCODE -eq 0) -and ($ytVer -match "^\d{4}\.\d{2}\.\d{2}")
-    Record-Case -Suite "external_tools" -Id "CWQA-08" -Name "Bundled yt-dlp executes cleanly" -Status $(if ($ytOk) { "PASS" } else { "FAIL" }) -Detail "version=$ytVer"
+    $prevEapTools = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $ytRaw = (& (Join-Path $installDir "bin\yt-dlp.exe") --version 2>&1 | Out-String).Trim()
+    $ytExit = $LASTEXITCODE
+    $ytVer = ($ytRaw -split "[\r\n]+" | Select-Object -Last 1).Trim()
+    $ytOk = ($ytExit -eq 0) -and ($ytVer -match "^\d{4}\.\d{2}\.\d{2}")
+    $ytDiag = if ($ytOk) { "version=$ytVer" } else { "exit=$ytExit, out=$(($ytRaw -replace '[\r\n]+', ' ').Trim())" }
 
     $muxMp4 = Join-Path $SafeOutputDir "clean_qa_mux.mp4"
-    & (Join-Path $installDir "bin\ffmpeg.exe") -y -v error -f lavfi -i "testsrc=duration=1:size=320x180:rate=24" -f lavfi -i "sine=frequency=440:duration=1" -c:v libx264 -pix_fmt yuv420p -c:a aac $muxMp4
+    $ffRaw = (& (Join-Path $installDir "bin\ffmpeg.exe") -y -v error -f lavfi -i "testsrc=duration=1:size=320x180:rate=24" -f lavfi -i "sine=frequency=440:duration=1" -c:v libx264 -pix_fmt yuv420p -c:a aac $muxMp4 2>&1 | Out-String).Trim()
     $ffExit = $LASTEXITCODE
-    $fpOut = (& (Join-Path $installDir "bin\ffprobe.exe") -v error -show_entries "format=duration:stream=codec_type" -of default=noprint_wrappers=1 $muxMp4 | Out-String)
-    $ffOk = ($ffExit -eq 0) -and ($fpOut -match "codec_type=video") -and ($fpOut -match "codec_type=audio")
-    Record-Case -Suite "external_tools" -Id "CWQA-09" -Name "Bundled FFmpeg/FFprobe pass synthetic MP4 mux & probe" -Status $(if ($ffOk) { "PASS" } else { "FAIL" }) -Detail "bytes=$((Get-Item $muxMp4 -ErrorAction SilentlyContinue).Length)"
+    $fpOut = ""
+    $fpExit = 1
+    if ($ffExit -eq 0 -and (Test-Path $muxMp4)) {
+        $fpOut = (& (Join-Path $installDir "bin\ffprobe.exe") -v error -show_entries "format=duration:stream=codec_type" -of default=noprint_wrappers=1 $muxMp4 2>&1 | Out-String).Trim()
+        $fpExit = $LASTEXITCODE
+    }
+    $ErrorActionPreference = $prevEapTools
+
+    Record-Case -Suite "external_tools" -Id "CWQA-08" -Name "Bundled yt-dlp executes cleanly" -Status $(if ($ytOk) { "PASS" } else { "FAIL" }) -ExitCode $ytExit -Detail $ytDiag
+
+    $ffOk = ($ffExit -eq 0) -and ($fpExit -eq 0) -and ($fpOut -match "codec_type=video") -and ($fpOut -match "codec_type=audio")
+    $ffDiag = "ffExit=$ffExit, fpExit=$fpExit, bytes=$((Get-Item $muxMp4 -ErrorAction SilentlyContinue).Length)"
+    if (-not $ffOk) {
+        $errPart = (($ffRaw + " " + $fpOut) -replace '[\r\n]+', ' ').Trim()
+        if ($errPart.Length -gt 200) { $errPart = $errPart.Substring(0, 200) + "..." }
+        if ($errPart) { $ffDiag += ", err=$errPart" }
+    }
+    Record-Case -Suite "external_tools" -Id "CWQA-09" -Name "Bundled FFmpeg/FFprobe pass synthetic MP4 mux & probe" -Status $(if ($ffOk) { "PASS" } else { "FAIL" }) -ExitCode $(if ($ffOk) { 0 } elseif ($ffExit -ne 0) { $ffExit } else { $fpExit }) -Detail $ffDiag
 
     if (-not $SkipLiveNetwork.IsPresent) {
-        $manResp = Invoke-WebRequest -Uri "https://toridownload.xyz/assets/tools/tools-manifest.json" -UseBasicParsing -TimeoutSec 20
-        $sigResp = Invoke-WebRequest -Uri "https://toridownload.xyz/assets/tools/tools-manifest.json.sig" -UseBasicParsing -TimeoutSec 20
-        $manObj  = $manResp.Content | ConvertFrom-Json
-        $manOk   = ($manResp.StatusCode -eq 200) -and ($sigResp.StatusCode -eq 200) -and ($manObj.schema_version -eq 2) -and ($manObj.manifest_revision -ge 2)
-        Record-Case -Suite "external_tools" -Id "CWQA-10" -Name "Production External Tools manifest rev 2 & .sig reachable over HTTPS" -Status $(if ($manOk) { "PASS" } else { "FAIL" }) -Detail "rev=$($manObj.manifest_revision), key=$($manObj.signing_key_id)"
+        $manOk = $false; $manDetail = ""
+        try {
+            $manResp = Invoke-WebRequest -Uri "https://toridownload.xyz/assets/tools/tools-manifest.json" -UseBasicParsing -TimeoutSec 20
+            $sigResp = Invoke-WebRequest -Uri "https://toridownload.xyz/assets/tools/tools-manifest.json.sig" -UseBasicParsing -TimeoutSec 20
+            $manObj  = $manResp.Content | ConvertFrom-Json
+            $manOk   = ($manResp.StatusCode -eq 200) -and ($sigResp.StatusCode -eq 200) -and ($manObj.schema_version -eq 2) -and ($manObj.manifest_revision -ge 2)
+            $manDetail = "rev=$($manObj.manifest_revision), key=$($manObj.signing_key_id)"
+        } catch {
+            $manDetail = "error=$($_.Exception.Message)"
+        }
+        Record-Case -Suite "external_tools" -Id "CWQA-10" -Name "Production External Tools manifest rev 2 & .sig reachable over HTTPS" -Status $(if ($manOk) { "PASS" } else { "FAIL" }) -ExitCode $(if ($manOk) { 0 } else { 1 }) -Detail $manDetail
     } else {
         Record-Case -Suite "external_tools" -Id "CWQA-10" -Name "Production External Tools manifest HTTPS check" -Status "SKIP" -Detail "Skipped via -SkipLiveNetwork"
     }
 
     # Uninstall, HKCU Registry Cleanup & Data Preservation + Repair Smoke
     $uninstExe = Join-Path $installDir "uninstall.exe"
-    $uninstOk = $false; $dataPreserved = $false; $nmCleared = $false; $repairOk = $false
+    $uninstOk = $false; $dataPreserved = $false; $nmCleared = $false; $repairOk = $false; $uninstTimedOut = $false
+    $exeRemoved = $false; $uninstRemoved = $false; $uninstWaitMs = 0; $uExit = 1; $auCount = 0
     if (Test-Path $uninstExe) {
+        $swUn = [System.Diagnostics.Stopwatch]::StartNew()
         $uProc = Start-Process -FilePath $uninstExe -ArgumentList "/S" -PassThru
         $doneU = $uProc.WaitForExit($PerTestTimeoutSec * 1000)
-        Start-Sleep -Seconds 3
-        $uninstOk = $doneU -and ($uProc.ExitCode -eq 0) -and (-not (Test-Path $exePath))
+        if (-not $doneU) { try { $uProc.Kill() } catch {} }
+        $uExit = if ($doneU) { $uProc.ExitCode } else { 124 }
+
+        $pollDeadline = [DateTime]::UtcNow.AddSeconds($PerTestTimeoutSec)
+        do {
+            $exeGone = -not (Test-Path $exePath)
+            $uninstGone = -not (Test-Path $uninstExe)
+            $auProcs = @(Get-CimInstance Win32_Process -Filter "Name='Au_.exe'" -ErrorAction SilentlyContinue | Where-Object {
+                ($_.CommandLine -and ($_.CommandLine -like "*~nsu*" -or $_.CommandLine -like "*TORI*")) -or
+                ($_.ExecutablePath -and $_.ExecutablePath -like "*~nsu*")
+            })
+            $auCount = $auProcs.Count
+            $nmAfterU = @(
+                (Get-ItemProperty "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue),
+                (Get-ItemProperty "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue),
+                (Get-ItemProperty "HKCU:\Software\Mozilla\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue)
+            ) | Where-Object { $null -ne $_ }
+            $nmCleared = ($nmAfterU.Count -eq 0)
+            if ($exeGone -and $uninstGone -and $nmCleared -and ($auCount -eq 0)) {
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        } while ([DateTime]::UtcNow -lt $pollDeadline)
+        $swUn.Stop()
+        $uninstWaitMs = $swUn.ElapsedMilliseconds
+
+        $exeRemoved = -not (Test-Path $exePath)
+        $uninstRemoved = -not (Test-Path $uninstExe)
+        $uninstOk = $doneU -and ($uExit -eq 0) -and $exeRemoved -and $uninstRemoved -and ($auCount -eq 0)
+        $uninstTimedOut = (-not $doneU) -or ((-not $uninstOk) -and ($swUn.Elapsed.TotalSeconds -ge $PerTestTimeoutSec))
         $dataPreserved = Test-Path $dbPath
-        $nmAfterU = @(
-            (Get-ItemProperty "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue),
-            (Get-ItemProperty "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue),
-            (Get-ItemProperty "HKCU:\Software\Mozilla\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue)
-        ) | Where-Object { $null -ne $_ }
-        $nmCleared = ($nmAfterU.Count -eq 0)
-        $rProc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -PassThru
-        $doneR = $rProc.WaitForExit($PerTestTimeoutSec * 1000)
-        $repairOk = $doneR -and ($rProc.ExitCode -eq 0) -and (Test-Path $exePath)
+        if ($uninstOk -and $nmCleared) {
+            $rProc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -PassThru
+            $doneR = $rProc.WaitForExit($PerTestTimeoutSec * 1000)
+            if (-not $doneR) { try { $rProc.Kill() } catch {} }
+            $repairOk = $doneR -and ($rProc.ExitCode -eq 0) -and (Test-Path $exePath)
+        }
     }
+    $cwqa16Status = if ($uninstTimedOut) { "TIMEOUT" } elseif ($uninstOk -and $dataPreserved -and $nmCleared -and $repairOk) { "PASS" } else { "FAIL" }
     Record-Case -Suite "uninstall" -Id "CWQA-16" -Name "Clean uninstall clears HKCU Native Messaging, preserves SQLite & repair reinstall succeeds" `
-        -Status $(if ($uninstOk -and $dataPreserved -and $nmCleared -and $repairOk) { "PASS" } else { "FAIL" }) `
-        -Detail "uninstall=$uninstOk, sqlitePreserved=$dataPreserved, nmCleared=$nmCleared, repair=$repairOk"
+        -Status $cwqa16Status -DurationMs $uninstWaitMs -ExitCode $(if ($cwqa16Status -eq "PASS") { 0 } elseif ($cwqa16Status -eq "TIMEOUT") { 124 } else { 1 }) `
+        -Detail "uninstall=$uninstOk (exit=$uExit, exeGone=$exeRemoved, uninstGone=$uninstRemoved, auProcs=$auCount, timedOut=$uninstTimedOut), sqlitePreserved=$dataPreserved, nmCleared=$nmCleared, repair=$repairOk"
 } elseif ($DryRunValidation.IsPresent) {
     Record-Case -Suite "preflight" -Id "CWQA-DRYRUN" -Name "Dry-run parameter, test-root, environment & pre-execution checks only (0 machine mutations)" -Status "NOT_TESTED" -Detail "Actual clean-OS install skipped in -DryRunValidation mode"
 }
