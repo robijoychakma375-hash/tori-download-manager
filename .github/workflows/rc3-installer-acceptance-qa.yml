@@ -1,0 +1,173 @@
+name: TORI V2 RC3 Installer Acceptance QA (QA-Branch Only — Isolated Disposable Runners)
+
+# ISOLATED QA-ONLY WORKFLOW FOR UNSIGNED NON-PUBLIC RC3 INSTALLER ACCEPTANCE
+# SECURITY & PRODUCTION ISOLATION GUARANTEES:
+#   1. Does NOT modify `.github/workflows/clean-windows-release-qa.yml` (production signed checks unchanged).
+#   2. Read-only permissions (`contents: read`); ZERO signing keys, `secrets.*`, or production credentials.
+#   3. Every third-party Action is pinned to an immutable 40-char commit SHA.
+#   4. ZERO raw `${{ inputs.* }}` interpolation inside `run:` shell/PowerShell blocks.
+#   5. Strictly requires prerelease SemVer (`X.Y.Z-rc.N`), HTTPS URL, and exact 64-hex SHA-256
+#      verification (`3e8734fa...`) BEFORE running any installer binary.
+#   6. Runs ONLY on ephemeral GitHub-hosted `windows-2022` / `windows-2025` (`WINDOWS_SERVER_CI_RUNNER`).
+#      Non-interactive CI never substitutes for Windows 10/11 desktop GUI, real browsers, or cross-user checks.
+#   7. NEVER publishes releases, creates git tags, signs binaries, or modifies `latest.json`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rc3_version:
+        description: "Prerelease SemVer without leading 'v' (locked to -rc.N prerelease, e.g. 2.0.0-rc.3)"
+        required: true
+        type: string
+        default: "2.0.0-rc.3"
+      rc3_installer_url:
+        description: "Temporary HTTPS URL serving the frozen RC3 NSIS installer for disposable runner fetch"
+        required: true
+        type: string
+      expected_rc3_sha256:
+        description: "Frozen RC3 NSIS installer SHA-256 (64 hex chars, fail-closed)"
+        required: true
+        type: string
+        default: "3e8734fa7cec4fafb009d5cb3bfb5aeedb32716ec7eb10f7ad704a3768d98de8"
+      previous_version:
+        description: "Baseline public release SemVer for live in-place upgrade QA (e.g. 1.0.9)"
+        required: true
+        type: string
+        default: "1.0.9"
+      previous_expected_sha256:
+        description: "Verified SHA-256 of baseline previous_version installer"
+        required: true
+        type: string
+        default: "460f5da00d09267a5f33274645250d92162bbfa3605f0348cc656a39a8a19ead"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tori-rc3-installer-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rc3-windows-server-acceptance:
+    name: RC3 Installer Acceptance (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      TORI_REPO: "robijoychakma375-hash/tori-download-manager"
+      TORI_RC3_VER: ${{ inputs.rc3_version }}
+      TORI_RC3_URL: ${{ inputs.rc3_installer_url }}
+      TORI_RC3_SHA: ${{ inputs.expected_rc3_sha256 }}
+      TORI_PREV_VER: ${{ inputs.previous_version }}
+      TORI_PREV_SHA: ${{ inputs.previous_expected_sha256 }}
+      TORI_RUNNER_LABEL: ${{ matrix.os }}
+    steps:
+      - name: Checkout QA branch (read-only, SHA-pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 20 (SHA-pinned)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+
+      - name: Validate inputs and fetch SHA-256 verified frozen RC3 + v1.0.9 installers
+        id: prepare
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:TORI_RC3_VER -notmatch '^\d+\.\d+\.\d+-rc\.\d+$') {
+            throw "INVALID_INPUT: rc3_version must be prerelease X.Y.Z-rc.N (use clean-windows-release-qa.yml for stable X.Y.Z)."
+          }
+          if ($env:TORI_RC3_URL -notmatch '^https://[^\s"''`]+$') {
+            throw "INVALID_INPUT: rc3_installer_url must be a single clean HTTPS URL."
+          }
+          if ($env:TORI_RC3_SHA -notmatch '^[a-fA-F0-9]{64}$') {
+            throw "INVALID_INPUT: expected_rc3_sha256 must be 64 hex chars."
+          }
+          if ($env:TORI_PREV_VER -notmatch '^\d+\.\d+\.\d+$' -or $env:TORI_PREV_SHA -notmatch '^[a-fA-F0-9]{64}$') {
+            throw "INVALID_INPUT: previous_version / previous_expected_sha256 must be valid SemVer + 64-hex SHA-256."
+          }
+
+          "artifact_name=rc3-installer-acceptance-v$($env:TORI_RC3_VER)-$($env:TORI_RUNNER_LABEL)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          $qaRoot = Join-Path $env:RUNNER_TEMP "tori_ci_qa_root"
+          $dlDir  = Join-Path $qaRoot "downloads"
+          $outDir = Join-Path $qaRoot "out"
+          New-Item -ItemType Directory -Force -Path $dlDir, $outDir | Out-Null
+
+          $rc3Path = Join-Path $dlDir "TORI.Download.Manager_$($env:TORI_RC3_VER)_x64-setup.exe"
+          Invoke-WebRequest -Uri $env:TORI_RC3_URL -OutFile $rc3Path -UseBasicParsing -TimeoutSec 240
+          $actualRc3Sha = (Get-FileHash $rc3Path -Algorithm SHA256).Hash.ToLower()
+          if ($actualRc3Sha -ne $env:TORI_RC3_SHA.ToLower()) {
+            throw "SUPPLY_CHAIN_ABORT: RC3 SHA-256 mismatch (expected=$($env:TORI_RC3_SHA.ToLower()) actual=$actualRc3Sha)"
+          }
+
+          $prevName = "TORI.Download.Manager_$($env:TORI_PREV_VER)_x64-setup.exe"
+          $prevPath = Join-Path $dlDir $prevName
+          $prevUrl  = "https://github.com/$($env:TORI_REPO)/releases/download/v$($env:TORI_PREV_VER)/$prevName"
+          Invoke-WebRequest -Uri $prevUrl -OutFile $prevPath -UseBasicParsing -TimeoutSec 240
+          $actualPrevSha = (Get-FileHash $prevPath -Algorithm SHA256).Hash.ToLower()
+          if ($actualPrevSha -ne $env:TORI_PREV_SHA.ToLower()) {
+            throw "SUPPLY_CHAIN_ABORT: Previous v$($env:TORI_PREV_VER) SHA-256 mismatch (expected=$($env:TORI_PREV_SHA.ToLower()) actual=$actualPrevSha)"
+          }
+
+          "TORI_QA_ROOT=$qaRoot"      | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TORI_OUT_DIR=$outDir"      | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TORI_INST_PATH=$rc3Path"   | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TORI_PREV_INST_PATH=$prevPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Inspect PE metadata & unsigned Authenticode status (no signature fabrication)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\verify_pe_authenticode.ps1" `
+            -TargetPath $env:TORI_INST_PATH `
+            -ExpectedSha256 $env:TORI_RC3_SHA `
+            -JsonOutPath (Join-Path $env:TORI_OUT_DIR "signature_verification.json")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Execute RC3 Installer, Live v1.0.9 Upgrade & Process Guard Acceptance (WINDOWS_SERVER_CI_RUNNER)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\clean_windows_qa_guest.ps1" `
+            -InstallerPath $env:TORI_INST_PATH `
+            -ExpectedInstallerSha256 $env:TORI_RC3_SHA `
+            -PreviousInstallerPath $env:TORI_PREV_INST_PATH `
+            -ExpectedVersion $env:TORI_RC3_VER `
+            -AllowPrerelease `
+            -TestRoot $env:TORI_QA_ROOT `
+            -OutputDir $env:TORI_OUT_DIR `
+            -RequiredEnvironmentClass "WINDOWS_SERVER_CI_RUNNER" `
+            -RunnerOrVmId ("github-hosted-" + $env:TORI_RUNNER_LABEL) `
+            -AllowCleanMachineMutation 2>&1 | Tee-Object -FilePath (Join-Path $env:TORI_OUT_DIR "guest_qa_console.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish Step Summary (Windows Server CI Acceptance Only)
+        if: always()
+        shell: pwsh
+        run: |
+          $sumMd = Join-Path $env:TORI_OUT_DIR "qa-summary.md"
+          if (Test-Path $sumMd) {
+            Get-Content -Raw $sumMd | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "### RC3 Installer Acceptance ($($env:TORI_RUNNER_LABEL)): qa-summary.md not generated (inspect logs)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - name: Upload RC3 acceptance reports & logs (SHA-pinned)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.prepare.outputs.artifact_name || format('rc3-installer-acceptance-{0}', matrix.os) }}
+          path: |
+            ${{ runner.temp }}\tori_ci_qa_root\out\qa-results.json
+            ${{ runner.temp }}\tori_ci_qa_root\out\qa-summary.md
+            ${{ runner.temp }}\tori_ci_qa_root\out\signature_verification.json
+            ${{ runner.temp }}\tori_ci_qa_root\out\guest_qa_console.log
+          if-no-files-found: warn
+          retention-days: 30

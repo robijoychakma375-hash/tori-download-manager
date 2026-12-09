@@ -20,6 +20,7 @@ param(
     [string]$TauriSigPath = "",
     [string]$PreviousInstallerPath = "",
     [string]$ExpectedVersion = "1.0.9",
+    [switch]$AllowPrerelease,
     [string]$TestRoot = "$env:TEMP\tori_clean_windows_qa",
     [string]$OutputDir = "",
     [ValidateSet("", "WINDOWS_SERVER_CI_RUNNER", "WINDOWS_10_CLIENT_VM", "WINDOWS_11_CLIENT_VM", "LOCAL_WINDOWS_HOST_SMOKE", "MOCK_OR_STATIC_VALIDATION")]
@@ -70,8 +71,9 @@ function Redact-LogText {
 }
 
 # 1. Fail-closed parameter & safety-root validation BEFORE touching disk
-if ($ExpectedVersion -notmatch '^\d+\.\d+\.\d+$') {
-    throw "INVALID_PARAMETER: ExpectedVersion '$ExpectedVersion' must be SemVer X.Y.Z."
+$verPattern = if ($AllowPrerelease.IsPresent) { '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$' } else { '^\d+\.\d+\.\d+$' }
+if ($ExpectedVersion -notmatch $verPattern) {
+    throw "INVALID_PARAMETER: ExpectedVersion '$ExpectedVersion' does not match required SemVer format."
 }
 if ($ExpectedInstallerSha256 -and ($ExpectedInstallerSha256 -notmatch '^[a-fA-F0-9]{64}$')) {
     throw "INVALID_PARAMETER: ExpectedInstallerSha256 must be 64 hex characters."
@@ -208,9 +210,11 @@ if ((-not $DryRunValidation.IsPresent) -and ($preFailCount -eq 0)) {
     Record-Case -Suite "environment" -Id "CWQA-00" -Name "OS security posture & privilege boundaries observed" -Status "PASS" `
         -Detail "envClass=$envClass, elevated=$isElevated, defenderRTP=$defenderRtp, smartScreen=$smartScreen, authenticode=$($authInfo.Status)"
 
-    # Optional In-Place Upgrade Baseline
-    $upgradePartialPath = Join-Path $SafeOutputDir "upgrade_seed.bin.tdm-part"
+    # Optional In-Place Upgrade Baseline (keeps v1.0.9 running & seeds SQLite + .tdm-part inside appDataDir)
+    $upgradePartialPath = Join-Path $appDataDir "upgrade_seed.bin.tdm-part"
     $upgradePartialHash = ""
+    $prevLivePid = $null
+    $prevLiveProc = $null
     if ($PreviousInstallerPath -and (Test-Path $PreviousInstallerPath)) {
         $swU = [System.Diagnostics.Stopwatch]::StartNew()
         $prevProc = Start-Process -FilePath $PreviousInstallerPath -ArgumentList "/S" -PassThru
@@ -220,15 +224,32 @@ if ((-not $DryRunValidation.IsPresent) -and ($preFailCount -eq 0)) {
         if ($prevOk) {
             $pa = Start-Process -FilePath $exePath -ArgumentList "--minimized" -PassThru
             Start-Sleep -Seconds 5
-            Stop-Process -Id $pa.Id -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
+            if (-not $pa.HasExited) {
+                $prevLivePid = $pa.Id
+                $prevLiveProc = $pa
+            }
+            if ((Test-Path $dbPath) -and (Get-Command python -ErrorAction SilentlyContinue)) {
+                $pySeed = @'
+import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1], timeout=10.0)
+c.execute("DELETE FROM engine_settings WHERE key='single_theme_migrated_v2'")
+legacy_cfg = {"con": 10, "theme": "light", "accent": "ocean", "motion": True, "closeToTray": True}
+c.execute("INSERT OR REPLACE INTO engine_settings (key, value) VALUES ('app_settings', ?)", (json.dumps(legacy_cfg),))
+c.execute("INSERT OR REPLACE INTO downloads (id, url, filename, state, target_path, total_bytes, downloaded_bytes) VALUES ('cwqa-upg-keep', 'https://example.invalid/keep.bin', 'keep.bin', 'completed', 'C:\\\\temp\\\\keep.bin', 1024, 1024)")
+c.execute("INSERT OR REPLACE INTO downloads (id, url, filename, state, target_path, total_bytes, downloaded_bytes) VALUES ('cwqa-upg-part', 'https://example.invalid/part.bin', 'part.bin', 'paused', 'C:\\\\temp\\\\part.bin', 2048, 1024)")
+c.commit()
+c.close()
+'@
+                $pySeed | & python - $dbPath 2>&1 | Out-Null
+            }
         }
+        New-Item -ItemType Directory -Force -Path $appDataDir | Out-Null
         Set-Content -Path $upgradePartialPath -Value ("TORI_UPG_SEED_" + ("B" * 1024)) -NoNewline -Encoding ASCII
         $upgradePartialHash = (Get-FileHash $upgradePartialPath -Algorithm SHA256).Hash.ToLower()
         $swU.Stop()
-        Record-Case -Suite "upgrade" -Id "CWQA-UPG-01" -Name "Baseline prior version installed & initialized" `
-            -Status $(if ($prevOk -and (Test-Path $dbPath)) { "PASS" } else { "FAIL" }) -DurationMs $swU.ElapsedMilliseconds `
-            -ExitCode $(if ($donePrev) { $prevProc.ExitCode } else { 124 }) -Detail "baselineExit=$($prevProc.ExitCode)"
+        Record-Case -Suite "upgrade" -Id "CWQA-UPG-01" -Name "Baseline prior version installed & left active for Process Guard upgrade" `
+            -Status $(if ($prevOk -and (Test-Path $dbPath) -and $prevLivePid) { "PASS" } else { "FAIL" }) -DurationMs $swU.ElapsedMilliseconds `
+            -ExitCode $(if ($donePrev) { $prevProc.ExitCode } else { 124 }) -Detail "baselineExit=$($prevProc.ExitCode), activePid=$prevLivePid"
     } else {
         Record-Case -Suite "upgrade" -Id "CWQA-UPG-01" -Name "In-place upgrade baseline (not requested)" -Status "NOT_TESTED" -Detail "Pass -PreviousInstallerPath to run upgrade smoke"
     }
@@ -246,11 +267,29 @@ if ((-not $DryRunValidation.IsPresent) -and ($preFailCount -eq 0)) {
         -DurationMs $swI.ElapsedMilliseconds -ExitCode $(if ($doneInst) { $instProc.ExitCode } else { 124 }) `
         -Detail "exit=$($instProc.ExitCode), peVer=$installedPeVer"
 
+    if ($prevLiveProc) {
+        $prevStoppedByGuard = $prevLiveProc.HasExited
+        Record-Case -Suite "security" -Id "CWQA-UPG-GUARD" -Name "Upgrade NSIS PageLeaveReinstall / Process Guard stopped live prior version" `
+            -Status $(if ($prevStoppedByGuard) { "PASS" } else { "FAIL" }) -Detail "priorPid=$prevLivePid, stoppedDuringUpgrade=$prevStoppedByGuard"
+    }
+
     if ($upgradePartialHash) {
         $postHash = (Get-FileHash $upgradePartialPath -Algorithm SHA256).Hash.ToLower()
-        $upgOk = ($postHash -eq $upgradePartialHash) -and (Test-Path $dbPath)
-        Record-Case -Suite "upgrade" -Id "CWQA-UPG-02" -Name "In-place NSIS upgrade preserves SQLite & .tdm-part" `
-            -Status $(if ($upgOk) { "PASS" } else { "FAIL" }) -ExitCode $(if ($upgOk) { 0 } else { 1 }) -Detail "partialIntact=$($postHash -eq $upgradePartialHash)"
+        $rowsPreserved = $true
+        if ((Test-Path $dbPath) -and (Get-Command python -ErrorAction SilentlyContinue)) {
+            $pyPostUpg = @'
+import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1], timeout=10.0)
+rows = {r[0]: r[1] for r in c.execute("SELECT id, state FROM downloads WHERE id IN ('cwqa-upg-keep', 'cwqa-upg-part')")}
+c.close()
+print(json.dumps({"ok": rows.get("cwqa-upg-keep") == "completed" and rows.get("cwqa-upg-part") == "paused", "rows": rows}))
+'@
+            $upgRowsOut = ($pyPostUpg | & python - $dbPath 2>&1 | Out-String).Trim()
+            $rowsPreserved = ($LASTEXITCODE -eq 0) -and (($upgRowsOut | ConvertFrom-Json).ok -eq $true)
+        }
+        $upgOk = ($postHash -eq $upgradePartialHash) -and (Test-Path $dbPath) -and $rowsPreserved
+        Record-Case -Suite "upgrade" -Id "CWQA-UPG-02" -Name "In-place NSIS upgrade preserves SQLite rows & .tdm-part" `
+            -Status $(if ($upgOk) { "PASS" } else { "FAIL" }) -ExitCode $(if ($upgOk) { 0 } else { 1 }) -Detail "partialIntact=$($postHash -eq $upgradePartialHash), rowsIntact=$rowsPreserved"
     }
 
     # WebView2 Check
@@ -259,11 +298,28 @@ if ((-not $DryRunValidation.IsPresent) -and ($preFailCount -eq 0)) {
     Record-Case -Suite "runtime" -Id "CWQA-03" -Name "Microsoft Edge WebView2 Runtime available" `
         -Status $(if ([bool]$wv2Ver) { "PASS" } else { "FAIL" }) -ExitCode $(if ($wv2Ver) { 0 } else { 1 }) -Detail "version=$wv2Ver"
 
-    # Bundled Resources & CLI Smoke
+    # Bundled Resources, Process Guard & CLI Smoke
+    $guardPath = Join-Path $installDir "bin\tdm-process-guard.exe"
     $bundledFiles = @("bin\yt-dlp.exe", "bin\ffmpeg.exe", "bin\ffprobe.exe", "bin\tdm-native-host.exe", "bin\tdm-cli.exe", "LICENSE-THIRD-PARTY.txt")
+    if ($ExpectedVersion -match '^2\.') { $bundledFiles += "bin\tdm-process-guard.exe" }
     $missingBundled = @($bundledFiles | Where-Object { -not (Test-Path (Join-Path $installDir $_)) })
     Record-Case -Suite "runtime" -Id "CWQA-18" -Name "All bundled binaries & third-party licenses present" `
         -Status $(if ($missingBundled.Count -eq 0) { "PASS" } else { "FAIL" }) -Detail "missing=$($missingBundled -join ',')"
+
+    if (Test-Path $guardPath) {
+        $pgTarget = Join-Path $SafeTestRoot "pg_real"
+        $pgJunc   = Join-Path $SafeTestRoot "pg_junction"
+        New-Item -ItemType Directory -Force -Path $pgTarget | Out-Null
+        if (Test-Path $pgJunc) { cmd.exe /c rmdir "$pgJunc" 2>$null }
+        cmd.exe /c mklink /J "$pgJunc" "$pgTarget" | Out-Null
+        $prevEapPg = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        & $guardPath --install-dir $pgJunc --mode preinstall --verify-only *> $null
+        $pgReparseCode = $LASTEXITCODE
+        $ErrorActionPreference = $prevEapPg
+        cmd.exe /c rmdir "$pgJunc" 2>$null
+        Record-Case -Suite "security" -Id "CWQA-PG-01" -Name "Installed tdm-process-guard rejects junction target (exit 20)" `
+            -Status $(if ($pgReparseCode -eq 20) { "PASS" } else { "FAIL" }) -ExitCode $pgReparseCode -Detail "guardExit=$pgReparseCode"
+    }
 
     $cliOut = ""; $cliCode = 1
     if (Test-Path $cliPath) {
@@ -348,7 +404,7 @@ Promise.all([0,1,2,3].map(() => callPair(hostBin))).then((r) => {
     if ($dbExists -and (Get-Command python -ErrorAction SilentlyContinue)) {
         $pyDbScript = @'
 import json, sqlite3, sys
-c = sqlite3.connect(sys.argv[1])
+c = sqlite3.connect(sys.argv[1], timeout=10.0)
 ic = [r[0] for r in c.execute("PRAGMA integrity_check")]
 tbls = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 st = dict(c.execute("SELECT key, value FROM engine_settings")) if "engine_settings" in tbls else {}
@@ -379,6 +435,61 @@ print(json.dumps({"ic": ic, "hasApp": ("app_settings" in st), "hasTools": ("exte
             -Status "NOT_TESTED" -Detail "Run companion browser suite inside interactive Client VM desktop session"
     }
 
+    if (Test-Path $guardPath) {
+        $pgEmpty = Join-Path $SafeTestRoot "pg_unrelated_install"
+        New-Item -ItemType Directory -Force -Path $pgEmpty | Out-Null
+        $prevEapFg = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        & $guardPath --install-dir $pgEmpty --mode postinstall --guard-upstream-basename tori-download-manager.exe --verify-only *> $null
+        $pgForeignCode = $LASTEXITCODE
+        $ErrorActionPreference = $prevEapFg
+        $stillAliveAfterGuard = -not $appProc.HasExited
+        Record-Case -Suite "security" -Id "CWQA-PG-02" -Name "Process Guard protects running out-of-dir tori-download-manager.exe (exit 32)" `
+            -Status $(if ($pgForeignCode -eq 32 -and $stillAliveAfterGuard) { "PASS" } else { "FAIL" }) -ExitCode $pgForeignCode -Detail "guardExit=$pgForeignCode, procPreserved=$stillAliveAfterGuard"
+    }
+
+    if ((Test-Path $cliPath) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+        $cliDlDir = Join-Path $SafeTestRoot "cli_dl"
+        New-Item -ItemType Directory -Force -Path $cliDlDir | Out-Null
+        $loopJs = @'
+const http = require('http');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const cliBin = process.argv[2];
+const outDir = process.argv[3];
+const buf = Buffer.alloc(2 * 1024 * 1024);
+for (let i = 0; i < buf.length; i += 4) buf.writeUInt32BE((i * 2654435761) >>> 0, i);
+const expected = crypto.createHash('sha256').update(buf).digest('hex');
+const srv = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Length': String(buf.length) });
+  if (req.method !== 'HEAD') res.write(buf);
+  res.end();
+});
+srv.listen(0, '127.0.0.1', () => {
+  const { port } = srv.address();
+  const c = spawn(cliBin, [`http://127.0.0.1:${port}/ci-loopback.bin`, outDir], {
+    env: { ...process.env, TORI_ALLOW_LOOPBACK: '1' }, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let out = ''; c.stdout.on('data', d => out += d); c.stderr.on('data', d => out += d);
+  const t = setTimeout(() => { try { c.kill(); } catch {} srv.close(); process.exit(124); }, 30000);
+  c.on('exit', (code) => {
+    clearTimeout(t); srv.close();
+    const target = path.join(outDir, 'ci-loopback.bin');
+    const actual = fs.existsSync(target) ? crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex') : null;
+    console.log(JSON.stringify({ exit: code, match: actual === expected, bytes: fs.existsSync(target) ? fs.statSync(target).size : 0 }));
+    process.exit(code === 0 && actual === expected ? 0 : 1);
+  });
+});
+'@
+        $prevEapLp = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+        $lpOut = ($loopJs | & node - $cliPath $cliDlDir 2>&1 | Out-String).Trim()
+        $lpCode = $LASTEXITCODE
+        $ErrorActionPreference = $prevEapLp
+        Record-Case -Suite "runtime" -Id "CWQA-LOOP-01" -Name "Installed tdm-cli completes loopback download with matching SHA-256" `
+            -Status $(if ($lpCode -eq 0) { "PASS" } else { "FAIL" }) -ExitCode $lpCode -Detail $lpOut
+    }
+
     Stop-Process -Id $appProc.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
 
@@ -404,22 +515,28 @@ print(json.dumps({"ic": ic, "hasApp": ("app_settings" in st), "hasTools": ("exte
         Record-Case -Suite "external_tools" -Id "CWQA-10" -Name "Production External Tools manifest HTTPS check" -Status "SKIP" -Detail "Skipped via -SkipLiveNetwork"
     }
 
-    # Uninstall & Data Preservation + Repair Smoke
+    # Uninstall, HKCU Registry Cleanup & Data Preservation + Repair Smoke
     $uninstExe = Join-Path $installDir "uninstall.exe"
-    $uninstOk = $false; $dataPreserved = $false; $repairOk = $false
+    $uninstOk = $false; $dataPreserved = $false; $nmCleared = $false; $repairOk = $false
     if (Test-Path $uninstExe) {
         $uProc = Start-Process -FilePath $uninstExe -ArgumentList "/S" -PassThru
         $doneU = $uProc.WaitForExit($PerTestTimeoutSec * 1000)
         Start-Sleep -Seconds 3
         $uninstOk = $doneU -and ($uProc.ExitCode -eq 0) -and (-not (Test-Path $exePath))
         $dataPreserved = Test-Path $dbPath
+        $nmAfterU = @(
+            (Get-ItemProperty "HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue),
+            (Get-ItemProperty "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue),
+            (Get-ItemProperty "HKCU:\Software\Mozilla\NativeMessagingHosts\com.tori.download_manager" -ErrorAction SilentlyContinue)
+        ) | Where-Object { $null -ne $_ }
+        $nmCleared = ($nmAfterU.Count -eq 0)
         $rProc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -PassThru
         $doneR = $rProc.WaitForExit($PerTestTimeoutSec * 1000)
         $repairOk = $doneR -and ($rProc.ExitCode -eq 0) -and (Test-Path $exePath)
     }
-    Record-Case -Suite "uninstall" -Id "CWQA-16" -Name "Clean uninstall preserves SQLite user data & repair reinstall succeeds" `
-        -Status $(if ($uninstOk -and $dataPreserved -and $repairOk) { "PASS" } else { "FAIL" }) `
-        -Detail "uninstall=$uninstOk, sqlitePreserved=$dataPreserved, repair=$repairOk"
+    Record-Case -Suite "uninstall" -Id "CWQA-16" -Name "Clean uninstall clears HKCU Native Messaging, preserves SQLite & repair reinstall succeeds" `
+        -Status $(if ($uninstOk -and $dataPreserved -and $nmCleared -and $repairOk) { "PASS" } else { "FAIL" }) `
+        -Detail "uninstall=$uninstOk, sqlitePreserved=$dataPreserved, nmCleared=$nmCleared, repair=$repairOk"
 } elseif ($DryRunValidation.IsPresent) {
     Record-Case -Suite "preflight" -Id "CWQA-DRYRUN" -Name "Dry-run parameter, test-root, environment & pre-execution checks only (0 machine mutations)" -Status "NOT_TESTED" -Detail "Actual clean-OS install skipped in -DryRunValidation mode"
 }
