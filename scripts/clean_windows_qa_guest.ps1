@@ -401,13 +401,48 @@ except Exception as exc:
         -Status $(if ($nmJsonOk) { "PASS" } else { "FAIL" }) -ExitCode $(if ($nmJsonOk) { 0 } else { 1 }) -Detail "chr=$nmChr, ff=$nmFf"
 
     # Hidden --minimized Launch, Process Count, Console Check & Native Host Stdio Pair + Concurrent Mutex
-    $appProc = Start-Process -FilePath $exePath -ArgumentList "--minimized" -PassThru
+    $lifecycleLog = Join-Path $appDataDir "logs\lifecycle.log"
+    $preLifecycleLines = if (Test-Path $lifecycleLog) { @(Get-Content -LiteralPath $lifecycleLog -ErrorAction SilentlyContinue).Count } else { 0 }
+    $desktopStderrFile = Join-Path $SafeOutputDir "desktop_stderr.log"
+    if (Test-Path $desktopStderrFile) { Remove-Item -LiteralPath $desktopStderrFile -Force -ErrorAction SilentlyContinue }
+    $appProc = Start-Process -FilePath $exePath -ArgumentList "--minimized" -RedirectStandardError $desktopStderrFile -PassThru
     Start-Sleep -Seconds 6
     $alive = -not $appProc.HasExited
+    $appExitCode = if ($alive) { 0 } else { $appProc.ExitCode }
     $toriProcs = @(Get-Process -Name "tori-download-manager" -ErrorAction SilentlyContinue)
     $visibleConsoles = @(Get-Process -Name "cmd", "conhost", "powershell" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Parent.Id -eq $appProc.Id })
+    $lifecycleTail = ""
+    $stderrTail = ""
+    if (-not $alive -or $toriProcs.Count -ne 1) {
+        if (Test-Path $lifecycleLog) {
+            $allLines = @(Get-Content -LiteralPath $lifecycleLog -ErrorAction SilentlyContinue)
+            $newLines = if ($allLines.Count -gt $preLifecycleLines) {
+                $allLines[$preLifecycleLines..($allLines.Count - 1)]
+            } else {
+                $allLines | Select-Object -Last 8
+            }
+            $lifecycleTail = (($newLines -join " | ") -replace '[\r\n]+', ' ').Trim()
+            if ($lifecycleTail.Length -gt 350) { $lifecycleTail = $lifecycleTail.Substring(0, 350) + "..." }
+            Copy-Item -LiteralPath $lifecycleLog -Destination (Join-Path $SafeOutputDir "desktop_lifecycle.log") -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path $desktopStderrFile) {
+            try {
+                $fsErr = [System.IO.File]::Open($desktopStderrFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                $srErr = New-Object System.IO.StreamReader($fsErr)
+                $rawErr = $srErr.ReadToEnd()
+                $srErr.Dispose(); $fsErr.Dispose()
+                $stderrTail = (($rawErr -replace '[\r\n]+', ' ').Trim())
+                if ($stderrTail.Length -gt 300) { $stderrTail = $stderrTail.Substring(0, 300) + "..." }
+            } catch {}
+        }
+    }
+    $cwqa02Ok = $alive -and ($toriProcs.Count -eq 1)
+    $cwqa02Detail = "pid=$($appProc.Id), alive=$alive, exitCode=$(if ($alive) { 'running' } else { $appExitCode }), procCount=$($toriProcs.Count)"
+    if ($lifecycleTail) { $cwqa02Detail += ", lifecycle=[$lifecycleTail]" }
+    if ($stderrTail) { $cwqa02Detail += ", stderr=[$stderrTail]" }
     Record-Case -Suite "startup_tray" -Id "CWQA-02" -Name "Desktop launches cleanly (--minimized) with single process" `
-        -Status $(if ($alive -and $toriProcs.Count -eq 1) { "PASS" } else { "FAIL" }) -Detail "pid=$($appProc.Id), procCount=$($toriProcs.Count)"
+        -Status $(if ($cwqa02Ok) { "PASS" } else { "FAIL" }) -ExitCode $(if ($cwqa02Ok) { 0 } else { $appExitCode }) `
+        -ErrorSummary $(if ($cwqa02Ok) { $null } else { "DESKTOP_STARTUP_EXITED_OR_BAD_COUNT" }) -Detail $cwqa02Detail
     Record-Case -Suite "startup_tray" -Id "CWQA-17" -Name "Zero unexpected visible console windows" `
         -Status $(if ($visibleConsoles.Count -eq 0) { "PASS" } else { "FAIL" }) -Detail "visibleConsoles=$($visibleConsoles.Count)"
 
@@ -415,21 +450,43 @@ except Exception as exc:
         $nmJs = @'
 const { spawn } = require('child_process');
 function callPair(host) {
-  return new Promise((res, rej) => {
+  return new Promise((res) => {
     const c = spawn(host, [], { stdio: ['pipe', 'pipe', 'pipe'] });
     let buf = Buffer.alloc(0);
-    const t = setTimeout(() => { try { c.kill(); } catch {} rej(new Error('TIMEOUT')); }, 10000);
+    let errText = '';
+    let settled = false;
+    const finish = (obj) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(t);
+      try { c.kill(); } catch {}
+      res(obj);
+    };
+    const t = setTimeout(() => {
+      finish({ ok: false, reason: 'timeout', exitCode: null, signal: null, stderr: errText.trim().slice(0, 220), stdoutBytes: buf.length });
+    }, 10000);
+    c.stderr.on('data', (d) => {
+      if (errText.length < 1024) errText += d.toString('utf8');
+    });
     c.stdout.on('data', (d) => {
       buf = Buffer.concat([buf, d]);
       if (buf.length >= 4) {
         const n = buf.readUInt32LE(0);
         if (buf.length >= 4 + n) {
-          clearTimeout(t);
-          const j = JSON.parse(buf.subarray(4, 4 + n).toString('utf8'));
-          c.kill();
-          res({ status: j.status, hasToken: Boolean(j.token), port: j.port });
+          try {
+            const j = JSON.parse(buf.subarray(4, 4 + n).toString('utf8'));
+            finish({ ok: j.status === 'ok' && Boolean(j.token), reason: j.status === 'ok' ? 'ok' : 'bad_status', status: j.status, hasToken: Boolean(j.token), port: j.port });
+          } catch (e) {
+            finish({ ok: false, reason: 'invalid_json', stderr: String(e && e.message || e), stdoutBytes: buf.length });
+          }
         }
       }
+    });
+    c.on('error', (e) => {
+      finish({ ok: false, reason: 'spawn_error', exitCode: null, stderr: String(e && e.message || e), stdoutBytes: buf.length });
+    });
+    c.on('exit', (code, signal) => {
+      finish({ ok: false, reason: 'process_exit', exitCode: code, signal: signal || null, stderr: errText.trim().slice(0, 220), stdoutBytes: buf.length });
     });
     const body = Buffer.from(JSON.stringify({ action: 'pair' }), 'utf8');
     const hdr = Buffer.alloc(4); hdr.writeUInt32LE(body.length, 0);
@@ -439,34 +496,65 @@ function callPair(host) {
 const hostBin = process.argv[process.argv.length - 1];
 if (!hostBin || hostBin === '-') { console.error('INVALID_HOST_ARG'); process.exit(2); }
 Promise.all([0,1,2,3].map(() => callPair(hostBin))).then((r) => {
-  const ok = r.filter(x => x.status === 'ok' && x.hasToken).length;
-  console.log(JSON.stringify({ concurrentOk: ok, total: r.length, port: r[0]?.port }));
-  process.exit(ok === 4 ? 0 : 1);
-}).catch((e) => { console.error(e.message); process.exit(1); });
+  const ok = r.filter(x => x.ok).length;
+  const timeouts = r.filter(x => x.reason === 'timeout').length;
+  const exits = r.filter(x => x.reason === 'process_exit').length;
+  if (ok === 4) {
+    console.log(JSON.stringify({ concurrentOk: ok, total: r.length, port: r[0].port }));
+    process.exit(0);
+  }
+  const summary = {
+    concurrentOk: ok,
+    total: r.length,
+    timeouts,
+    processExits: exits,
+    sampleFailure: r.find(x => !x.ok) || null
+  };
+  console.log(JSON.stringify(summary));
+  process.exit(timeouts > 0 && exits === 0 ? 124 : 1);
+});
 '@
         $prevEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
         $nmOut = ($nmJs | & node - $hostPath 2>&1 | Out-String).Trim()
         $nmCode = $LASTEXITCODE
         $ErrorActionPreference = $prevEap
+        $nmStatus = if ($nmCode -eq 0) { "PASS" } elseif ($nmCode -eq 124) { "TIMEOUT" } else { "FAIL" }
         Record-Case -Suite "native_messaging" -Id "CWQA-19" -Name "4x concurrent Native Messaging pairing & spawn mutex (tokens redacted)" `
-            -Status $(if ($nmCode -eq 0) { "PASS" } else { "FAIL" }) -ExitCode $nmCode -Detail $nmOut
+            -Status $nmStatus -ExitCode $nmCode -ErrorSummary $(if ($nmCode -eq 0) { $null } elseif ($nmCode -eq 124) { "NATIVE_HOST_PAIR_TIMEOUT" } else { "NATIVE_HOST_PAIR_FAILED" }) -Detail ($nmOut -replace '[\r\n]+', ' ')
     } else {
         Record-Case -Suite "native_messaging" -Id "CWQA-19" -Name "Native Messaging stdio pairing" -Status "NOT_TESTED" -Detail "Node.js unavailable"
     }
 
     # SQLite & Settings
     $dbExists = Test-Path $dbPath
-    $dbIntegrity = "skipped"; $toolsTbl = $false; $appSet = $false
+    $dbIntegrity = "skipped"; $toolsTbl = $false; $appSet = $false; $schemaVer = -1; $migratedV2 = $false; $stepsTbl = $false; $themeMigratedOk = $false
     if ($dbExists -and (Get-Command python -ErrorAction SilentlyContinue)) {
         $pyDbScript = @'
 import json, sqlite3, sys
 try:
     c = sqlite3.connect(sys.argv[1], timeout=15.0)
     ic = [r[0] for r in c.execute("PRAGMA integrity_check")]
+    uv = c.execute("PRAGMA user_version").fetchone()[0]
     tbls = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     st = dict(c.execute("SELECT key, value FROM engine_settings")) if "engine_settings" in tbls else {}
     c.close()
-    print(json.dumps({"ic": ic, "hasApp": ("app_settings" in st), "hasTools": ("external_tools_registry" in tbls)}))
+    app_cfg = {}
+    if "app_settings" in st:
+        try:
+            app_cfg = json.loads(st["app_settings"])
+        except Exception:
+            app_cfg = {}
+    theme_clean = ("single_theme_migrated_v2" in st) and ("theme" not in app_cfg) and ("accent" not in app_cfg)
+    print(json.dumps({
+        "ic": ic,
+        "uv": uv,
+        "hasApp": ("app_settings" in st),
+        "hasTools": ("external_tools_registry" in tbls),
+        "hasSteps": ("task_processing_steps" in tbls),
+        "migratedV2": (st.get("single_theme_migrated_v2") == "true"),
+        "themeClean": theme_clean,
+        "con": app_cfg.get("con")
+    }))
 except Exception as exc:
     sys.stderr.write(f"DB_CHECK_ERROR:{type(exc).__name__}:{exc}\n")
     sys.exit(1)
@@ -479,8 +567,12 @@ except Exception as exc:
             try {
                 $parsedDb = $pyOut | ConvertFrom-Json
                 $dbIntegrity = ($parsedDb.ic -join ",")
+                $schemaVer = [int]$parsedDb.uv
                 $toolsTbl = [bool]$parsedDb.hasTools
                 $appSet = [bool]$parsedDb.hasApp
+                $stepsTbl = [bool]$parsedDb.hasSteps
+                $migratedV2 = [bool]$parsedDb.migratedV2
+                $themeMigratedOk = [bool]$parsedDb.themeClean
             } catch {
                 $dbIntegrity = "json_parse_error: $($_.Exception.Message)"
             }
@@ -490,8 +582,9 @@ except Exception as exc:
             $dbIntegrity = "python_error(exit=$pyCode): $oneLineDbErr"
         }
     }
-    Record-Case -Suite "persistence" -Id "CWQA-05" -Name "SQLite initialized with PRAGMA integrity_check=ok" `
-        -Status $(if ($dbExists -and ($dbIntegrity -eq "ok" -or $dbIntegrity -eq "skipped")) { "PASS" } else { "FAIL" }) -Detail "integrity=$dbIntegrity, toolsTable=$toolsTbl, appSettings=$appSet"
+    $cwqa05Ok = $dbExists -and ($dbIntegrity -eq "ok") -and ($schemaVer -ge 3) -and $toolsTbl -and $stepsTbl -and $appSet -and $migratedV2 -and $themeMigratedOk
+    Record-Case -Suite "persistence" -Id "CWQA-05" -Name "SQLite migrated cleanly with PRAGMA integrity_check=ok & single-theme parity" `
+        -Status $(if ($cwqa05Ok) { "PASS" } else { "FAIL" }) -Detail "integrity=$dbIntegrity, schemaVer=$schemaVer, toolsTable=$toolsTbl, stepsTable=$stepsTbl, appSettings=$appSet, migratedV2=$migratedV2, themeClean=$themeMigratedOk"
 
     # Interactive Desktop UI Check: NEVER fake PASS on non-interactive Server runners!
     if ($isServer) {
@@ -505,13 +598,26 @@ except Exception as exc:
     if (Test-Path $guardPath) {
         $pgEmpty = Join-Path $SafeTestRoot "pg_unrelated_install"
         New-Item -ItemType Directory -Force -Path $pgEmpty | Out-Null
+        $targetAliveBeforeGuard = (-not $appProc.HasExited) -and (@(Get-Process -Id $appProc.Id -ErrorAction SilentlyContinue).Count -gt 0)
         $prevEapFg = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-        & $guardPath --install-dir $pgEmpty --mode postinstall --guard-upstream-basename tori-download-manager.exe --verify-only *> $null
+        $pgFgOut = (& $guardPath --install-dir $pgEmpty --mode postinstall --guard-upstream-basename tori-download-manager.exe --verify-only 2>&1 | Out-String).Trim()
         $pgForeignCode = $LASTEXITCODE
         $ErrorActionPreference = $prevEapFg
-        $stillAliveAfterGuard = -not $appProc.HasExited
+        $stillAliveAfterGuard = (-not $appProc.HasExited) -and (@(Get-Process -Id $appProc.Id -ErrorAction SilentlyContinue).Count -gt 0)
+        $pg02Ok = $targetAliveBeforeGuard -and ($pgForeignCode -eq 32) -and $stillAliveAfterGuard
+        $pg02Err = if ($pg02Ok) {
+            $null
+        } elseif (-not $targetAliveBeforeGuard) {
+            "PRECONDITION_APP_NOT_RUNNING_PRIOR_TO_GUARD"
+        } else {
+            "PROCESS_GUARD_PROTECTION_FAILURE"
+        }
+        $pg02Detail = "targetProcAliveBefore=$targetAliveBeforeGuard, appPid=$($appProc.Id), guardExit=$pgForeignCode, procPreserved=$stillAliveAfterGuard"
+        if (-not $pg02Ok -and $pgFgOut) {
+            $pg02Detail += ", guardOut=$(($pgFgOut -replace '[\r\n]+', ' ').Trim())"
+        }
         Record-Case -Suite "security" -Id "CWQA-PG-02" -Name "Process Guard protects running out-of-dir tori-download-manager.exe (exit 32)" `
-            -Status $(if ($pgForeignCode -eq 32 -and $stillAliveAfterGuard) { "PASS" } else { "FAIL" }) -ExitCode $pgForeignCode -Detail "guardExit=$pgForeignCode, procPreserved=$stillAliveAfterGuard"
+            -Status $(if ($pg02Ok) { "PASS" } else { "FAIL" }) -ExitCode $pgForeignCode -ErrorSummary $pg02Err -Detail $pg02Detail
     }
 
     if ((Test-Path $cliPath) -and (Get-Command node -ErrorAction SilentlyContinue)) {
@@ -719,7 +825,7 @@ $jsonText = ($qaResults | ConvertTo-Json -Depth 7) + "`n"
 [System.IO.File]::WriteAllText($legacyJsonPath, $jsonText, $utf8NoBom)
 
 $mdLines = @(
-    "# TORI Clean Windows QA Summary — $envClass",
+    "# TORI Clean Windows QA Summary - $envClass",
     "",
     "- **Run ID:** ``$runId``",
     "- **Environment Classification:** ``$envClass`` (Clean Client VM: ``$($qaResults.is_clean_client_vm)``)",

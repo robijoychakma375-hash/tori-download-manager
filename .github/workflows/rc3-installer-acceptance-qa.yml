@@ -19,7 +19,7 @@ on:
         description: "Prerelease SemVer without leading 'v' (locked to -rc.N prerelease, e.g. 2.0.0-rc.3)"
         required: true
         type: string
-        default: "2.0.0-rc.3"
+        default: "2.0.0-rc.4"
       rc3_installer_url:
         description: "Temporary HTTPS URL serving the frozen RC3 NSIS installer for disposable runner fetch"
         required: true
@@ -28,7 +28,7 @@ on:
         description: "Frozen RC3 NSIS installer SHA-256 (64 hex chars, fail-closed)"
         required: true
         type: string
-        default: "3e8734fa7cec4fafb009d5cb3bfb5aeedb32716ec7eb10f7ad704a3768d98de8"
+        default: "e38c2622aba0bfa82d5ae27933b3267c74913ebd132a64d8d2dbd7352f0915a2"
       previous_version:
         description: "Baseline public release SemVer for live in-place upgrade QA (e.g. 1.0.9)"
         required: true
@@ -169,5 +169,7 @@ jobs:
             ${{ runner.temp }}\tori_ci_qa_root\out\qa-summary.md
             ${{ runner.temp }}\tori_ci_qa_root\out\signature_verification.json
             ${{ runner.temp }}\tori_ci_qa_root\out\guest_qa_console.log
+            ${{ runner.temp }}\tori_ci_qa_root\out\desktop_lifecycle.log
+            ${{ runner.temp }}\tori_ci_qa_root\out\desktop_stderr.log
           if-no-files-found: warn
           retention-days: 30
