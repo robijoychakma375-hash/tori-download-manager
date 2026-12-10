@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   TORI Download Manager — Gate 37.2 Hardened Clean Windows 10/11 & CI Smoke Release QA Guest Harness
 .DESCRIPTION
@@ -902,6 +902,8 @@ function pairNativeHost() {
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const { port: srvPort } = srv.address();
+  const smokeFileName = `cwqa_defdir_smoke_${Date.now()}.bin`;
+  let cleanupPath = null;
 
   try {
     const pair = await pairNativeHost();
@@ -911,19 +913,23 @@ function pairNativeHost() {
     const postRes = await fetch(`http://127.0.0.1:${pair.port}/api/v1/downloads`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Tori-Token': pair.token },
-      body: JSON.stringify({ url: `http://127.0.0.1:${srvPort}/cwqa_defdir_smoke.bin` })
+      body: JSON.stringify({ url: `http://127.0.0.1:${srvPort}/${smokeFileName}` })
     });
     const postJson = await postRes.json();
-    if (!postRes.ok || !postJson.id) {
+    const jobId = postJson.job_id || postJson.id;
+    if (!postRes.ok || postJson.status !== 'ok' || !jobId) {
       throw new Error(`POST /api/v1/downloads failed (${postRes.status}): ${JSON.stringify(postJson)}`);
     }
 
     const deadline = Date.now() + 25000;
     let finalJob = null;
     while (Date.now() < deadline) {
-      const getRes = await fetch(`http://127.0.0.1:${pair.port}/api/v1/downloads/${postJson.id}`, {
+      const getRes = await fetch(`http://127.0.0.1:${pair.port}/api/v1/downloads/${jobId}`, {
         headers: { 'X-Tori-Token': pair.token }
       });
+      if (!getRes.ok) {
+        throw new Error(`GET /api/v1/downloads/${jobId} failed (${getRes.status})`);
+      }
       const job = await getRes.json();
       if (job.state === 'completed') { finalJob = job; break; }
       if (job.state === 'failed' || job.state === 'cancelled') {
@@ -936,11 +942,14 @@ function pairNativeHost() {
     const targetPath = path.resolve(finalJob.target_path || '');
     const underExpectedRoot = targetPath.toLowerCase().startsWith(expectedDownloadsRoot + path.sep);
     const existsOnDisk = fs.existsSync(targetPath);
+    if (underExpectedRoot && existsOnDisk) cleanupPath = targetPath;
     const actualSha = existsOnDisk ? crypto.createHash('sha256').update(fs.readFileSync(targetPath)).digest('hex') : null;
-    const ok = underExpectedRoot && existsOnDisk && actualSha === expectedSha;
-    console.log(JSON.stringify({ ok, targetPath, underExpectedRoot, existsOnDisk, shaMatch: actualSha === expectedSha, bytes: existsOnDisk ? fs.statSync(targetPath).size : 0 }));
+    const bytes = existsOnDisk ? fs.statSync(targetPath).size : 0;
+    const ok = underExpectedRoot && existsOnDisk && actualSha === expectedSha && bytes === payload.length;
+    console.log(JSON.stringify({ ok, jobId, targetPath, underExpectedRoot, existsOnDisk, shaMatch: actualSha === expectedSha, bytes }));
     process.exit(ok ? 0 : 1);
   } finally {
+    if (cleanupPath) { try { fs.unlinkSync(cleanupPath); } catch {} }
     srv.close();
   }
 })().catch((e) => {
