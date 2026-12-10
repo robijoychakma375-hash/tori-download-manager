@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   TORI Download Manager — Gate 37.2 Hardened Clean Windows 10/11 & CI Smoke Release QA Guest Harness
 .DESCRIPTION
@@ -763,6 +763,215 @@ srv.listen(0, '127.0.0.1', () => {
     Record-Case -Suite "uninstall" -Id "CWQA-16" -Name "Clean uninstall clears HKCU Native Messaging, preserves SQLite & repair reinstall succeeds" `
         -Status $cwqa16Status -DurationMs $uninstWaitMs -ExitCode $(if ($cwqa16Status -eq "PASS") { 0 } elseif ($cwqa16Status -eq "TIMEOUT") { 124 } else { 1 }) `
         -Detail "uninstall=$uninstOk (exit=$uExit, exeGone=$exeRemoved, uninstGone=$uninstRemoved, auProcs=$auCount, timedOut=$uninstTimedOut), sqlitePreserved=$dataPreserved, nmCleared=$nmCleared, repair=$repairOk"
+
+    # Fresh Clean-Install Default Downloads Directory & Zero-Settings-Edit Download (V2)
+    if ($repairOk -and ($ExpectedVersion -match '^2\.')) {
+        $defDirStopGuardOk = $true
+        if (Test-Path $guardPath) {
+            $prevEapDef = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+            & $guardPath --install-dir $installDir --mode preuninstall --guard-upstream-basename tori-download-manager.exe --allow-force-after-graceful *> $null
+            if ($LASTEXITCODE -ne 0) { $defDirStopGuardOk = $false }
+            $ErrorActionPreference = $prevEapDef
+        }
+        foreach ($p in @(Get-Process -Name "tori-download-manager" -ErrorAction SilentlyContinue)) {
+            if ($p.Path -and ($p.Path -like "$installDir\*")) {
+                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                try { [void]$p.WaitForExit(5000) } catch {}
+            }
+        }
+
+        $wv2UserDir = Join-Path $env:LOCALAPPDATA "com.tori.downloadmanager"
+        Get-Item (Join-Path $appDataDir "tdm_storage.sqlite*") -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        if (Test-Path $wv2UserDir) { Remove-Item -LiteralPath $wv2UserDir -Recurse -Force -ErrorAction SilentlyContinue }
+
+        $expectedWinDownloads = [System.IO.Path]::GetFullPath((Join-Path $env:USERPROFILE "Downloads")).TrimEnd('\', '/')
+        $defDirProbeFile = Join-Path $expectedWinDownloads "cwqa_defdir_smoke.bin"
+        if (Test-Path $defDirProbeFile) { Remove-Item -LiteralPath $defDirProbeFile -Force -ErrorAction SilentlyContinue }
+        $defDirOtherFile = Join-Path (Join-Path $expectedWinDownloads "Other") "cwqa_defdir_smoke.bin"
+        if (Test-Path $defDirOtherFile) { Remove-Item -LiteralPath $defDirOtherFile -Force -ErrorAction SilentlyContinue }
+
+        $freshAppStderr = Join-Path $SafeOutputDir "desktop_clean_defdir_stderr.log"
+        if (Test-Path $freshAppStderr) { Remove-Item -LiteralPath $freshAppStderr -Force -ErrorAction SilentlyContinue }
+
+        $prevAllowLoop = $env:TORI_ALLOW_LOOPBACK
+        $env:TORI_ALLOW_LOOPBACK = "1"
+        $cleanProc = Start-Process -FilePath $exePath -RedirectStandardError $freshAppStderr -PassThru
+
+        $resolvedDir = ""; $cleanAlive = $false; $dbErrDetail = ""; $rawAppSettingsDir = ""
+        $legacyPlaceholder = @("C:", "Users", "User", "Downloads") -join "\"
+        $pollLimit = [DateTime]::UtcNow.AddSeconds([Math]::Min(30, $PerTestTimeoutSec))
+        $pyReadAppSettings = @'
+import json, sqlite3, sys
+try:
+    c = sqlite3.connect(sys.argv[1], timeout=5.0)
+    row = c.execute("SELECT value FROM engine_settings WHERE key='app_settings'").fetchone()
+    c.close()
+    if not row:
+        print(json.dumps({"present": False, "dir": ""}))
+    else:
+        cfg = json.loads(row[0])
+        print(json.dumps({"present": True, "dir": cfg.get("dir", "")}))
+except Exception as exc:
+    sys.stderr.write(f"DEFDIR_DB_ERR:{type(exc).__name__}:{exc}\n")
+    sys.exit(1)
+'@
+
+        while ([DateTime]::UtcNow -lt $pollLimit) {
+            if ($cleanProc.HasExited) { break }
+            if ((Test-Path $dbPath) -and (Get-Command python -ErrorAction SilentlyContinue)) {
+                $prevEapPy = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+                $pyDefOut = ($pyReadAppSettings | & python - $dbPath 2>&1 | Out-String).Trim()
+                $pyDefCode = $LASTEXITCODE
+                $ErrorActionPreference = $prevEapPy
+                if ($pyDefCode -eq 0 -and $pyDefOut) {
+                    try {
+                        $obj = $pyDefOut | ConvertFrom-Json
+                        $rawAppSettingsDir = [string]$obj.dir
+                        if (-not [string]::IsNullOrWhiteSpace($rawAppSettingsDir)) {
+                            $resolvedDir = [System.IO.Path]::GetFullPath($rawAppSettingsDir.Trim()).TrimEnd('\', '/')
+                            break
+                        }
+                    } catch {
+                        $dbErrDetail = $_.Exception.Message
+                    }
+                } else {
+                    $dbErrDetail = ($pyDefOut -replace '[\r\n]+', ' ').Trim()
+                }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+
+        $cleanAlive = (-not $cleanProc.HasExited)
+        $defDirMatch = ($resolvedDir -ne "") -and
+            ($resolvedDir.ToLowerInvariant() -ne $legacyPlaceholder.ToLowerInvariant()) -and
+            ($resolvedDir -ne ".") -and
+            ($resolvedDir.ToLowerInvariant() -eq $expectedWinDownloads.ToLowerInvariant())
+        $cwqaDefDirOk = $defDirStopGuardOk -and $cleanAlive -and $defDirMatch
+        $defDirDetail = "alive=$cleanAlive, expected=$expectedWinDownloads, persistedDir='$rawAppSettingsDir'"
+        if ($dbErrDetail) { $defDirDetail += ", dbErr=$dbErrDetail" }
+        Record-Case -Suite "clean_install" -Id "CWQA-DEFDIR-01" -Name "Clean install with zero saved settings resolves real Windows Downloads path" `
+            -Status $(if ($cwqaDefDirOk) { "PASS" } else { "FAIL" }) -ExitCode $(if ($cwqaDefDirOk) { 0 } else { 1 }) -Detail $defDirDetail
+
+        # Download real loopback file using default settings without changing Settings or specifying destination
+        if ($cleanAlive -and (Test-Path $hostPath) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+            $defDlJs = @'
+const { spawn } = require('child_process');
+const http = require('http');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const hostBin = process.argv[2];
+const expectedDownloadsRoot = path.resolve(process.argv[3]).toLowerCase();
+
+function pairNativeHost() {
+  return new Promise((resolve, reject) => {
+    const c = spawn(hostBin, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let buf = Buffer.alloc(0);
+    let errText = '';
+    const t = setTimeout(() => { try { c.kill(); } catch {} reject(new Error('pair timeout: ' + errText)); }, 10000);
+    c.stderr.on('data', (d) => { errText += d.toString('utf8'); });
+    c.stdout.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      if (buf.length >= 4) {
+        const len = buf.readUInt32LE(0);
+        if (buf.length >= 4 + len) {
+          clearTimeout(t);
+          try {
+            const j = JSON.parse(buf.subarray(4, 4 + len).toString('utf8'));
+            resolve(j);
+          } catch (e) { reject(e); }
+        }
+      }
+    });
+    const body = Buffer.from(JSON.stringify({ action: 'pair' }), 'utf8');
+    const hdr = Buffer.alloc(4); hdr.writeUInt32LE(body.length, 0);
+    c.stdin.write(Buffer.concat([hdr, body])); c.stdin.end();
+  });
+}
+
+(async () => {
+  const payload = Buffer.alloc(1024 * 1024);
+  for (let i = 0; i < payload.length; i += 4) payload.writeUInt32BE((i * 2654435761) >>> 0, i);
+  const expectedSha = crypto.createHash('sha256').update(payload).digest('hex');
+
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Length': String(payload.length) });
+    if (req.method !== 'HEAD') res.write(payload);
+    res.end();
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port: srvPort } = srv.address();
+
+  try {
+    const pair = await pairNativeHost();
+    if (!pair || pair.status !== 'ok' || !pair.token || !pair.port) {
+      throw new Error('Invalid pair response');
+    }
+    const postRes = await fetch(`http://127.0.0.1:${pair.port}/api/v1/downloads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Tori-Token': pair.token },
+      body: JSON.stringify({ url: `http://127.0.0.1:${srvPort}/cwqa_defdir_smoke.bin` })
+    });
+    const postJson = await postRes.json();
+    if (!postRes.ok || !postJson.id) {
+      throw new Error(`POST /api/v1/downloads failed (${postRes.status}): ${JSON.stringify(postJson)}`);
+    }
+
+    const deadline = Date.now() + 25000;
+    let finalJob = null;
+    while (Date.now() < deadline) {
+      const getRes = await fetch(`http://127.0.0.1:${pair.port}/api/v1/downloads/${postJson.id}`, {
+        headers: { 'X-Tori-Token': pair.token }
+      });
+      const job = await getRes.json();
+      if (job.state === 'completed') { finalJob = job; break; }
+      if (job.state === 'failed' || job.state === 'cancelled') {
+        throw new Error(`Download ended in state=${job.state}: ${job.error_message || ''}`);
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!finalJob) throw new Error('Download timed out before completion');
+
+    const targetPath = path.resolve(finalJob.target_path || '');
+    const underExpectedRoot = targetPath.toLowerCase().startsWith(expectedDownloadsRoot + path.sep);
+    const existsOnDisk = fs.existsSync(targetPath);
+    const actualSha = existsOnDisk ? crypto.createHash('sha256').update(fs.readFileSync(targetPath)).digest('hex') : null;
+    const ok = underExpectedRoot && existsOnDisk && actualSha === expectedSha;
+    console.log(JSON.stringify({ ok, targetPath, underExpectedRoot, existsOnDisk, shaMatch: actualSha === expectedSha, bytes: existsOnDisk ? fs.statSync(targetPath).size : 0 }));
+    process.exit(ok ? 0 : 1);
+  } finally {
+    srv.close();
+  }
+})().catch((e) => {
+  console.error(String(e && e.message || e));
+  process.exit(1);
+});
+'@
+            $prevEapDefDl = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+            $defDlOut = ($defDlJs | & node - $hostPath $expectedWinDownloads 2>&1 | Out-String).Trim()
+            $defDlCode = $LASTEXITCODE
+            $ErrorActionPreference = $prevEapDefDl
+            Record-Case -Suite "clean_install" -Id "CWQA-DEFDIR-02" -Name "Clean-install Desktop completes HTTP download into Windows Downloads without Settings edits" `
+                -Status $(if ($defDlCode -eq 0) { "PASS" } else { "FAIL" }) -ExitCode $defDlCode -Detail ($defDlOut -replace '[\r\n]+', ' ')
+        } else {
+            Record-Case -Suite "clean_install" -Id "CWQA-DEFDIR-02" -Name "Clean-install Desktop completes HTTP download into Windows Downloads without Settings edits" `
+                -Status "FAIL" -ExitCode 1 -Detail "preconditionFailed: cleanAlive=$cleanAlive, hostExists=$(Test-Path $hostPath)"
+        }
+
+        if (Test-Path $guardPath) {
+            $prevEapStop2 = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+            & $guardPath --install-dir $installDir --mode preuninstall --guard-upstream-basename tori-download-manager.exe --allow-force-after-graceful *> $null
+            $ErrorActionPreference = $prevEapStop2
+        }
+        if (-not $cleanProc.HasExited) {
+            Stop-Process -Id $cleanProc.Id -Force -ErrorAction SilentlyContinue
+            try { [void]$cleanProc.WaitForExit(5000) } catch {}
+        }
+        if ($null -eq $prevAllowLoop) { Remove-Item Env:TORI_ALLOW_LOOPBACK -ErrorAction SilentlyContinue } else { $env:TORI_ALLOW_LOOPBACK = $prevAllowLoop }
+        if (Test-Path $defDirProbeFile) { Remove-Item -LiteralPath $defDirProbeFile -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $defDirOtherFile) { Remove-Item -LiteralPath $defDirOtherFile -Force -ErrorAction SilentlyContinue }
+    }
 } elseif ($DryRunValidation.IsPresent) {
     Record-Case -Suite "preflight" -Id "CWQA-DRYRUN" -Name "Dry-run parameter, test-root, environment & pre-execution checks only (0 machine mutations)" -Status "NOT_TESTED" -Detail "Actual clean-OS install skipped in -DryRunValidation mode"
 }
