@@ -66,17 +66,52 @@ pub struct MigrationOptions {
     /// When `true` and migrating an existing on-disk database from an older schema version,
     /// writes a consistent `VACUUM INTO` snapshot before altering schema and verifies it.
     pub create_snapshot_on_upgrade: bool,
-    /// Fail closed if the target path lies inside the owner's production `%APPDATA%\tori-download-manager`.
+    /// Fail closed if the target path lies inside `%APPDATA%\tori-download-manager`.
+    /// Defaults to `false` for normal installed Desktop/NativeHost/CLI execution;
+    /// automatically enforced whenever isolated QA env markers are set or when
+    /// explicitly enabled via `MigrationOptions::strict_qa_guard()`.
     pub forbid_production_appdata: bool,
     /// Optional deterministic failure injection for testing atomic rollback on mid-migration failure.
     pub fail_after_version_ddl_for_test: Option<i32>,
+}
+
+impl MigrationOptions {
+    /// Explicit fail-closed QA/test preset that blocks opening or snapshotting any
+    /// database under `%APPDATA%\tori-download-manager`.
+    pub fn strict_qa_guard() -> Self {
+        Self {
+            create_snapshot_on_upgrade: true,
+            forbid_production_appdata: true,
+            fail_after_version_ddl_for_test: None,
+        }
+    }
+
+    fn should_forbid_production_appdata(&self) -> bool {
+        let non_empty = |k: &str| {
+            std::env::var(k)
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false)
+        };
+        let truthy = |k: &str| {
+            std::env::var(k)
+                .map(|v| {
+                    let t = v.trim();
+                    t == "1" || t.eq_ignore_ascii_case("true")
+                })
+                .unwrap_or(false)
+        };
+        self.forbid_production_appdata
+            || non_empty("TORI_QA_PROFILE")
+            || non_empty("TORI_DATA_DIR")
+            || truthy("TORI_FORBID_PRODUCTION_APPDATA")
+    }
 }
 
 impl Default for MigrationOptions {
     fn default() -> Self {
         Self {
             create_snapshot_on_upgrade: true,
-            forbid_production_appdata: true,
+            forbid_production_appdata: false,
             fail_after_version_ddl_for_test: None,
         }
     }
@@ -397,8 +432,9 @@ pub fn migrate_database(
     db_path: Option<&Path>,
     options: &MigrationOptions,
 ) -> Result<MigrationReport> {
+    let forbid_prod = options.should_forbid_production_appdata();
     if let Some(p) = db_path {
-        if options.forbid_production_appdata && is_path_inside_production_appdata(p) {
+        if forbid_prod && is_path_inside_production_appdata(p) {
             return Err(EngineError::Other(
                 "Refusing to run Gate 38.1 migrations against protected production %APPDATA%\\tori-download-manager database".to_string(),
             ));
@@ -429,7 +465,7 @@ pub fn migrate_database(
                 conn,
                 path,
                 LATEST_SCHEMA_VERSION,
-                options.forbid_production_appdata,
+                forbid_prod,
             )?)
         } else {
             None

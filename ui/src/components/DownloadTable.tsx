@@ -1,18 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DownloadJob, SortDirection, SortField } from '../types';
 import {
+  fileTypeBadge,
   fmtB,
   fmtSp,
   fmtT,
-  formatAdded,
-  formatScheduledTime,
   stateLabel,
-  typeOfJob,
 } from '../utils';
-import { CategoryChip } from './Icons';
+import { ToriIcon } from './Icons';
 
-const ROW_HEIGHT = 34;
-const OVERSCAN = 5;
+const STANDARD_ROW_HEIGHT = 66;
+const COMPACT_ROW_HEIGHT = 52;
+const OVERSCAN = 6;
 
 interface DownloadTableProps {
   downloads: DownloadJob[];
@@ -20,9 +19,15 @@ interface DownloadTableProps {
   focusedId: string | null;
   sortField: SortField | null;
   sortDir: SortDirection;
+  compactRows?: boolean;
   onSortChange: (field: SortField) => void;
   onSelect: (e: React.MouseEvent, id: string) => void;
   onOpenProgress: (job: DownloadJob) => void;
+  onPauseResume?: (job: DownloadJob) => void;
+  onCancel?: (job: DownloadJob) => void;
+  onRetry?: (job: DownloadJob) => void;
+  onOpenFolder?: (path: string) => void;
+  onDelete?: (jobs: DownloadJob[]) => void;
   onContextMenu: (e: React.MouseEvent, job: DownloadJob) => void;
   onBackgroundClick?: (e: React.MouseEvent) => void;
 }
@@ -33,49 +38,59 @@ interface TableRowProps {
   isSelected: boolean;
   onSelect: (e: React.MouseEvent, id: string) => void;
   onOpenProgress: (job: DownloadJob) => void;
+  onPauseResume: (job: DownloadJob) => void;
+  onCancel: (job: DownloadJob) => void;
+  onRetry: (job: DownloadJob) => void;
+  onOpenFolder: (path: string) => void;
+  onDelete: (jobs: DownloadJob[]) => void;
   onContextMenu: (e: React.MouseEvent, job: DownloadJob) => void;
 }
 
-const RowThumb: React.FC<{ job: DownloadJob; category: string }> = React.memo(
-  ({ job, category }) => {
-    const [imgFailed, setImgFailed] = useState(false);
-
-    if (job.thumbnail_url && !imgFailed) {
-      return (
-        <img
-          src={job.thumbnail_url}
-          alt=""
-          width={24}
-          height={24}
-          loading="lazy"
-          className="thumb-img"
-          onError={() => setImgFailed(true)}
-        />
-      );
-    }
-
-    return <CategoryChip category={category} size={24} />;
+function getStateColor(state: DownloadJob['state']): string {
+  switch (state) {
+    case 'completed':
+      return 'var(--green)';
+    case 'paused':
+    case 'queued':
+    case 'scheduled':
+    case 'pausing':
+      return 'var(--purple)';
+    case 'failed':
+    case 'cancelled':
+      return 'var(--pink)';
+    default:
+      return 'var(--red-1)';
   }
-);
-RowThumb.displayName = 'RowThumb';
+}
 
 const TableRow = React.memo<TableRowProps>(
-  ({ job, rowIndex, isSelected, onSelect, onOpenProgress, onContextMenu }) => {
-    const category = typeOfJob(job);
+  ({
+    job,
+    rowIndex,
+    isSelected,
+    onSelect,
+    onOpenProgress,
+    onPauseResume,
+    onCancel,
+    onRetry,
+    onOpenFolder,
+    onDelete,
+    onContextMenu,
+  }) => {
+    const badge = fileTypeBadge(job);
     const total = job.total_bytes || 0;
     const downloaded = job.downloaded_bytes || 0;
     const isComplete = job.state === 'completed';
-    const isScheduled = job.state === 'scheduled';
+    const isDownloading = job.state === 'downloading' || job.state === 'probing';
+    const isVerifying = job.state === 'verifying';
     const isPaused =
       job.state === 'paused' ||
       job.state === 'queued' ||
-      job.state === 'failed' ||
-      job.state === 'cancelled' ||
-      isScheduled;
-    const isDownloading = job.state === 'downloading';
-    const isVerifying = job.state === 'verifying';
+      job.state === 'scheduled' ||
+      job.state === 'pausing';
+    const isFailed = job.state === 'failed' || job.state === 'cancelled';
+
     const hasKnownTotal = total > 0;
-    const isFinishing = isDownloading && hasKnownTotal && downloaded >= total;
     const isIndeterminate =
       (!hasKnownTotal && (isDownloading || isVerifying)) ||
       (isVerifying && job.overall_percent == null);
@@ -88,9 +103,36 @@ const TableRow = React.memo<TableRowProps>(
           ? Math.min(99.9, Math.max(0, (downloaded / total) * 100))
           : 0;
 
+    const pctDisplay = isIndeterminate
+      ? job.stage_label && isVerifying
+        ? job.stage_label
+        : 'Downloading'
+      : `${Math.floor(percent)}%`;
+
+    const stateColor = getStateColor(job.state);
+    const statusText =
+      isVerifying && job.stage_label
+        ? job.stage_label
+        : stateLabel(job.state);
+
+    const sizeSub = isComplete
+      ? hasKnownTotal
+        ? fmtB(total)
+        : fmtB(downloaded)
+      : hasKnownTotal
+        ? `${fmtB(downloaded)} / ${fmtB(total)}`
+        : downloaded > 0
+          ? `${fmtB(downloaded)} / Unknown`
+          : 'Waiting';
+
+    const showStageSub =
+      Boolean(job.stage_label) &&
+      job.state !== 'completed' &&
+      job.stage_label !== statusText;
+
     return (
       <div
-        className={`tr ${isSelected ? 'sel' : ''} ${rowIndex % 2 === 1 ? 'odd' : ''}`}
+        className={`gr rw ${isSelected ? 'sel' : ''}`}
         data-id={job.id}
         data-idx={rowIndex}
         role="row"
@@ -99,73 +141,219 @@ const TableRow = React.memo<TableRowProps>(
         onDoubleClick={() => onOpenProgress(job)}
         onContextMenu={(e) => onContextMenu(e, job)}
       >
-        <span className="nm" title={job.filename}>
-          <RowThumb job={job} category={category} />
-          <em>{job.filename}</em>
-        </span>
+        {/* File Name + Colored Thumbnail + Size Subtitle */}
+        <div className="fn" role="gridcell">
+          <span
+            className="th"
+            style={
+              {
+                '--c1': badge.c1,
+                '--c2': badge.c2,
+                color: badge.isDarkText ? badge.darkTextColor : '#fff',
+              } as React.CSSProperties
+            }
+            aria-hidden="true"
+          >
+            {badge.isVideoIcon ? (
+              <svg viewBox="0 0 24 24">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+            ) : (
+              badge.label
+            )}
+          </span>
+          <div className="fn-meta">
+            <button
+              type="button"
+              className="fn-link"
+              data-o="1"
+              title="Click to open the download popup"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenProgress(job);
+              }}
+            >
+              {job.filename}
+            </button>
+            <span className="fn-sub">
+              {sizeSub}
+              {showStageSub ? ` · ${job.stage_label}` : ''}
+            </span>
+          </div>
+        </div>
 
-        <span className="mut">
-          {job.total_bytes != null || downloaded > 0
-            ? fmtB(job.total_bytes ?? downloaded)
-            : 'Unknown'}
-        </span>
-
-        <span
-          className="pb"
+        {/* Progress Bar + Percentage */}
+        <div
+          className="pg"
+          style={{ '--c': stateColor } as React.CSSProperties}
+          role="gridcell"
           onClick={(e) => {
             e.stopPropagation();
-            onSelect(e, job.id);
             onOpenProgress(job);
           }}
-          title={job.stage_label || 'Click to inspect transfer progress'}
+          title="Click to open the download popup"
         >
-          <i className={isPaused ? 'pz' : isComplete ? 'dn' : isIndeterminate ? 'ind' : ''}>
-            <b style={isIndeterminate ? undefined : { width: `${percent}%` }} />
-          </i>
-          <span>
-            {isComplete
-              ? '100%'
-              : isIndeterminate
-                ? (job.stage_label || 'Working…')
-                : isFinishing
-                  ? 'Finishing…'
-                  : `${Math.floor(percent)}%`}
+          <div className="pb">
+            <i
+              className={
+                isIndeterminate
+                  ? 'ind'
+                  : isComplete
+                    ? 'dn'
+                    : isPaused
+                      ? 'pz'
+                      : isFailed
+                        ? 'fl'
+                        : ''
+              }
+              style={{
+                width: isIndeterminate ? '42%' : `${percent}%`,
+              }}
+            />
+            <span className="pb-sr">{pctDisplay}</span>
+          </div>
+          <b className="pg-num">{isIndeterminate ? '—' : `${Math.floor(percent)}%`}</b>
+        </div>
+
+        {/* Speed */}
+        <div className="sd" role="gridcell">
+          {isDownloading ? (
+            <>
+              <ToriIcon name="run" style={{ color: 'var(--red-1)' }} />
+              <span>{job.speed_bps && job.speed_bps > 0 ? fmtSp(job.speed_bps) : '0 KB/s'}</span>
+            </>
+          ) : isComplete ? (
+            <>
+              <ToriIcon name="done" style={{ color: 'var(--green)' }} />
+              <span className="ok">Finished</span>
+            </>
+          ) : (
+            <span className="mut">—</span>
+          )}
+        </div>
+
+        {/* Time Left */}
+        <div className="sd" role="gridcell">
+          {isDownloading ? (
+            <>
+              <ToriIcon name="clk" />
+              <span>{fmtT(job.eta_seconds)}</span>
+            </>
+          ) : (
+            <span className="mut">—</span>
+          )}
+        </div>
+
+        {/* Status Pill */}
+        <div role="gridcell">
+          <span
+            className="pill"
+            style={{ '--c': stateColor } as React.CSSProperties}
+            title={job.error_message || statusText}
+          >
+            {statusText}
           </span>
-        </span>
+        </div>
 
-        <span className="mut" title={job.stage_label || stateLabel(job.state)}>
-          {isComplete
-            ? ''
-            : job.stage_label && job.stage_label !== 'Downloading'
-              ? job.stage_label
-              : isFinishing
-                ? 'Finishing…'
-                : isDownloading
-                  ? fmtT(job.eta_seconds)
-                  : isScheduled
-                    ? `⏰ ${formatScheduledTime(job.scheduled_at)}`
-                    : stateLabel(job.state)}
-        </span>
+        {/* Actions */}
+        <div className="ac" role="gridcell" onClick={(e) => e.stopPropagation()}>
+          {(isDownloading || isVerifying) && (
+            <>
+              <button
+                type="button"
+                className="ib"
+                title="Pause download"
+                aria-label={`Pause ${job.filename}`}
+                onClick={() => onPauseResume(job)}
+              >
+                <ToriIcon name="pause" />
+              </button>
+              <button
+                type="button"
+                className="ib"
+                title="Cancel download"
+                aria-label={`Cancel ${job.filename}`}
+                onClick={() => onCancel(job)}
+              >
+                <ToriIcon name="x" />
+              </button>
+            </>
+          )}
 
-        <span className="mut">
-          {isDownloading && !isFinishing ? fmtSp(job.speed_bps) : ''}
-        </span>
+          {isComplete && (
+            <>
+              <button
+                type="button"
+                className="ib"
+                title="Open containing folder"
+                aria-label={`Open folder for ${job.filename}`}
+                onClick={() => onOpenFolder(job.target_path)}
+              >
+                <ToriIcon name="fd" />
+              </button>
+              <button
+                type="button"
+                className="ib"
+                title="Delete download"
+                aria-label={`Delete ${job.filename}`}
+                onClick={() => onDelete([job])}
+              >
+                <ToriIcon name="tr" />
+              </button>
+            </>
+          )}
 
-        <span className="mut">{formatAdded(job.updated_at || job.created_at)}</span>
+          {isPaused && (
+            <>
+              <button
+                type="button"
+                className="ib"
+                title="Resume download"
+                aria-label={`Resume ${job.filename}`}
+                onClick={() => onPauseResume(job)}
+              >
+                <ToriIcon name="play" />
+              </button>
+              <button
+                type="button"
+                className="ib"
+                title="Delete download"
+                aria-label={`Delete ${job.filename}`}
+                onClick={() => onDelete([job])}
+              >
+                <ToriIcon name="tr" />
+              </button>
+            </>
+          )}
+
+          {isFailed && (
+            <>
+              <button
+                type="button"
+                className="ib"
+                title="Retry download"
+                aria-label={`Retry ${job.filename}`}
+                onClick={() => onRetry(job)}
+              >
+                <ToriIcon name="rt" />
+              </button>
+              <button
+                type="button"
+                className="ib"
+                title="Delete download"
+                aria-label={`Delete ${job.filename}`}
+                onClick={() => onDelete([job])}
+              >
+                <ToriIcon name="tr" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
     );
   }
 );
 TableRow.displayName = 'TableRow';
-
-const COLUMNS: { field: SortField; label: string }[] = [
-  { field: 'filename', label: 'File name' },
-  { field: 'size', label: 'Size' },
-  { field: 'status', label: 'Status' },
-  { field: 'eta', label: 'Time left' },
-  { field: 'speed', label: 'Transfer rate' },
-  { field: 'date', label: 'Last try date' },
-];
 
 export const DownloadTable: React.FC<DownloadTableProps> = ({
   downloads,
@@ -173,141 +361,140 @@ export const DownloadTable: React.FC<DownloadTableProps> = ({
   focusedId,
   sortField,
   sortDir,
+  compactRows = false,
   onSortChange,
   onSelect,
   onOpenProgress,
+  onPauseResume = () => { },
+  onCancel = () => { },
+  onRetry = () => { },
+  onOpenFolder = () => { },
+  onDelete = () => { },
   onContextMenu,
   onBackgroundClick,
 }) => {
-  const rowsRef = useRef<HTMLDivElement>(null);
-  const rafRef = useRef<number | null>(null);
+  const rowHeight = compactRows ? COMPACT_ROW_HEIGHT : STANDARD_ROW_HEIGHT;
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(520);
+  const [viewportHeight, setViewportHeight] = useState(500);
 
   useEffect(() => {
-    const el = rowsRef.current;
+    const el = scrollContainerRef.current;
     if (!el) return;
 
-    const measure = () => {
-      const h = el.clientHeight;
-      if (h > 0) setViewportHeight(h);
+    const updateSize = () => {
+      setViewportHeight(el.clientHeight || 500);
     };
-    measure();
+    updateSize();
 
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateSize);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
   }, []);
 
   useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-      }
-    };
-  }, []);
-
-  const handleScroll = useCallback(() => {
-    const el = rowsRef.current;
-    if (!el) return;
-    if (rafRef.current !== null) return;
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null;
-      if (rowsRef.current) {
-        setScrollTop(rowsRef.current.scrollTop);
-      }
-    });
-  }, []);
-
-  // Scroll focused item into view on keyboard navigation
-  useEffect(() => {
-    if (!focusedId || !rowsRef.current) return;
+    if (!focusedId || !scrollContainerRef.current) return;
     const idx = downloads.findIndex((d) => d.id === focusedId);
-    if (idx < 0) return;
-    const el = rowsRef.current;
-    const itemTop = idx * ROW_HEIGHT;
-    const itemBottom = itemTop + ROW_HEIGHT;
-    if (itemTop < el.scrollTop) {
-      el.scrollTop = itemTop;
-      setScrollTop(itemTop);
-    } else if (itemBottom > el.scrollTop + el.clientHeight) {
-      const nextScroll = Math.max(0, itemBottom - el.clientHeight);
-      el.scrollTop = nextScroll;
-      setScrollTop(nextScroll);
-    }
-  }, [focusedId, downloads]);
+    if (idx === -1) return;
 
-  const { startIndex, endIndex, topPad, bottomPad } = useMemo(() => {
-    const total = downloads.length;
-    if (total === 0) {
-      return { startIndex: 0, endIndex: 0, topPad: 0, bottomPad: 0 };
+    const el = scrollContainerRef.current;
+    const rowTop = idx * rowHeight;
+    const rowBottom = rowTop + rowHeight;
+    if (rowTop < el.scrollTop) {
+      el.scrollTop = rowTop;
+    } else if (rowBottom > el.scrollTop + el.clientHeight) {
+      el.scrollTop = rowBottom - el.clientHeight;
     }
-    const maxScroll = Math.max(0, total * ROW_HEIGHT - viewportHeight);
-    const clampedScroll = Math.min(scrollTop, maxScroll);
-    const firstVisible = Math.floor(clampedScroll / ROW_HEIGHT);
-    const visibleCount = Math.ceil(viewportHeight / ROW_HEIGHT);
-    const start = Math.max(0, firstVisible - OVERSCAN);
-    const end = Math.min(total, firstVisible + visibleCount + OVERSCAN);
+  }, [focusedId, downloads, rowHeight]);
+
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    setScrollTop(e.currentTarget.scrollTop);
+  }, []);
+
+  const { startIndex, visibleItems, topPad, bottomPad } = useMemo(() => {
+    const totalCount = downloads.length;
+    if (totalCount === 0) {
+      return { startIndex: 0, visibleItems: [] as DownloadJob[], topPad: 0, bottomPad: 0 };
+    }
+    const start = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
+    const visibleCount = Math.ceil(viewportHeight / rowHeight) + OVERSCAN * 2;
+    const end = Math.min(totalCount, start + visibleCount);
+
     return {
       startIndex: start,
-      endIndex: end,
-      topPad: start * ROW_HEIGHT,
-      bottomPad: Math.max(0, (total - end) * ROW_HEIGHT),
+      visibleItems: downloads.slice(start, end),
+      topPad: start * rowHeight,
+      bottomPad: Math.max(0, (totalCount - end) * rowHeight),
     };
-  }, [downloads.length, scrollTop, viewportHeight]);
+  }, [downloads, scrollTop, viewportHeight, rowHeight]);
 
-  const visibleSlice = useMemo(
-    () => downloads.slice(startIndex, endIndex),
-    [downloads, startIndex, endIndex]
-  );
+  const sortIndicator = (field: SortField) => {
+    if (sortField !== field) return null;
+    return sortDir === 'asc' ? ' ▲' : ' ▼';
+  };
 
   return (
-    <div id="right" onClick={onBackgroundClick}>
-      <div className="th" role="row">
-        {COLUMNS.map((col) => {
-          const isSorted = sortField === col.field;
-          return (
-            <button
-              key={col.field}
-              type="button"
-              className={`th-btn ${isSorted ? 'sorted' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onSortChange(col.field);
-              }}
-              title={`Sort by ${col.label}`}
-            >
-              <span>{col.label}</span>
-              {isSorted && <span className="sort-ind">{sortDir === 'asc' ? '▲' : '▼'}</span>}
-            </button>
-          );
-        })}
+    <div className="lst" role="grid" aria-label="Downloads">
+      <div className="gr hd" role="row">
+        <button
+          type="button"
+          className="col-sort"
+          onClick={() => onSortChange('filename')}
+        >
+          File Name{sortIndicator('filename')}
+        </button>
+        <button
+          type="button"
+          className="col-sort"
+          onClick={() => onSortChange('status')}
+        >
+          Progress{sortIndicator('status')}
+        </button>
+        <button
+          type="button"
+          className="col-sort"
+          onClick={() => onSortChange('speed')}
+        >
+          Speed{sortIndicator('speed')}
+        </button>
+        <button
+          type="button"
+          className="col-sort"
+          onClick={() => onSortChange('eta')}
+        >
+          Time Left{sortIndicator('eta')}
+        </button>
+        <span>Status</span>
+        <span>Actions</span>
       </div>
 
-      <div id="rows" ref={rowsRef} onScroll={handleScroll} onClick={onBackgroundClick} role="rowgroup">
+      <div
+        className="rows"
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        onClick={onBackgroundClick}
+      >
         {downloads.length === 0 ? (
-          <div id="empty">
-            <b>No downloads here</b>
-            <br />
-            Press Add URL, or use the browser extension.
-          </div>
+          <div className="emp">No downloads here</div>
         ) : (
-          <div
-            className="vrows"
-            style={{
-              paddingTop: topPad,
-              paddingBottom: bottomPad,
-            }}
-          >
-            {visibleSlice.map((job, offset) => (
+          <div className="rows-inner" style={{ paddingTop: topPad, paddingBottom: bottomPad }}>
+            {visibleItems.map((job, idx) => (
               <TableRow
                 key={job.id}
                 job={job}
-                rowIndex={startIndex + offset}
+                rowIndex={startIndex + idx}
                 isSelected={selectedIds.has(job.id)}
                 onSelect={onSelect}
                 onOpenProgress={onOpenProgress}
+                onPauseResume={onPauseResume}
+                onCancel={onCancel}
+                onRetry={onRetry}
+                onOpenFolder={onOpenFolder}
+                onDelete={onDelete}
                 onContextMenu={onContextMenu}
               />
             ))}

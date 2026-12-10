@@ -12,7 +12,9 @@ import type {
   DownloadStatusDetails,
   JobState,
 } from '../types';
-import { fmtB, fmtSp, fmtT } from '../utils';
+import { fmtBExact, fmtSp, fmtT } from '../utils';
+import { ToriIcon, ToriLogo } from './Icons';
+import { ToggleSwitch } from './ToggleSwitch';
 import './DownloadToast.css';
 
 type PopupTab = 'status' | 'limiter' | 'completion';
@@ -23,38 +25,25 @@ interface DownloadToastProps {
 
 const DEFAULT_SPEED_KBPS = 512;
 
-function applyDocumentAppearance(theme?: string, accent?: string, motion?: boolean) {
-  const effectiveThemePref = theme && ['light', 'dark', 'system'].includes(theme) ? theme : 'system';
-  const isDark =
-    effectiveThemePref === 'dark' ||
-    (effectiveThemePref === 'system' &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches);
-  document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
-  document.documentElement.dataset.accent =
-    accent && ['indigo', 'ocean', 'emerald', 'rose'].includes(accent) ? accent : 'indigo';
-  document.documentElement.dataset.reduceMotion = motion ? 'true' : 'false';
-  const bg = isDark ? '#232326' : '#f5f5f8';
-  document.documentElement.style.backgroundColor = bg;
+function applyDocumentFlags(lowResourceMode?: boolean) {
+  document.documentElement.classList.toggle('lite', Boolean(lowResourceMode));
+  document.documentElement.style.backgroundColor = '#140d14';
   if (document.body) {
-    document.body.style.backgroundColor = bg;
+    document.body.style.backgroundColor = '#140d14';
   }
 }
 
-function readStoredAppearance(): { theme?: string; accent?: string; motion?: boolean } {
+function readLowResourceMode(): boolean {
   try {
     const raw = localStorage.getItem('tori_settings_v2');
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
-        theme: parsed?.theme,
-        accent: parsed?.accent,
-        motion: Boolean(parsed?.motion),
-      };
+      return Boolean(parsed?.lowResourceMode);
     }
   } catch {
-    // ignore storage parse failure
+    // ignore storage failure
   }
-  return {};
+  return false;
 }
 
 function isTransferActive(state: JobState): boolean {
@@ -70,40 +59,46 @@ function parentFolderLabel(targetPath: string): string {
 
 function formatStatusLabel(job: DownloadJob): { text: string; cls: string } {
   if (job.stage_label && job.state !== 'completed') {
-    return { text: job.stage_label, cls: 'v b' };
+    if (job.state === 'failed' || job.state === 'cancelled') {
+      return { text: job.stage_label, cls: 'er' };
+    }
+    if (job.state === 'paused' || job.state === 'queued' || job.state === 'scheduled') {
+      return { text: job.stage_label, cls: 'am' };
+    }
+    return { text: job.stage_label, cls: 'ac2' };
   }
   switch (job.state) {
     case 'downloading':
-      return { text: 'Downloading', cls: 'v b' };
+      return { text: 'Downloading…', cls: 'ac2' };
     case 'probing':
-      return { text: 'Connecting…', cls: 'v b' };
+      return { text: 'Connecting…', cls: 'ac2' };
     case 'created':
     case 'queued':
-      return { text: 'Queued', cls: 'v' };
+      return { text: 'Queued', cls: 'am' };
     case 'scheduled':
       return {
         text: job.scheduled_at ? `Scheduled (${job.scheduled_at})` : 'Scheduled',
-        cls: 'v',
+        cls: 'am',
       };
     case 'pausing':
-      return { text: 'Pausing…', cls: 'v' };
+      return { text: 'Pausing…', cls: 'am' };
     case 'paused':
-      return { text: 'Paused', cls: 'v' };
+      return { text: 'Paused', cls: 'am' };
     case 'verifying':
-      return { text: 'Verifying & finalizing…', cls: 'v b' };
+      return { text: 'Verifying & finalizing…', cls: 'ac2' };
     case 'completed':
-      return { text: 'Complete', cls: 'v g' };
+      return { text: 'Complete', cls: 'ok' };
     case 'failed':
-      return { text: 'Failed', cls: 'v e' };
+      return { text: 'Failed – connection error', cls: 'er' };
     case 'cancelled':
-      return { text: 'Cancelled', cls: 'v' };
+      return { text: 'Cancelled', cls: 'er' };
     default:
-      return { text: String(job.state), cls: 'v' };
+      return { text: String(job.state), cls: 'ac2' };
   }
 }
 
 function formatWindowTitle(job: DownloadJob | null, pctKnown: number | null): string {
-  if (!job) return 'TORI Download';
+  if (!job) return 'Tori Download';
   const pctStr = pctKnown !== null ? `${Math.floor(pctKnown)}% ` : '';
   switch (job.state) {
     case 'completed':
@@ -113,28 +108,37 @@ function formatWindowTitle(job: DownloadJob | null, pctKnown: number | null): st
     case 'cancelled':
       return 'Download cancelled';
     case 'paused':
-      return `${pctStr}Paused - ${job.filename}`.trim();
+      return `${pctStr}${job.filename}`.trim();
     case 'pausing':
       return `${pctStr}${job.filename} (Pausing)`.trim();
     case 'verifying':
-      return `100% ${job.filename}`;
+      return `${pctStr || '99% '}${job.filename}`;
     case 'queued':
-      return `Queued - ${job.filename}`;
+      return `Queued · ${job.filename}`;
     case 'scheduled':
-      return `Scheduled - ${job.filename}`;
+      return `Scheduled · ${job.filename}`;
     case 'probing':
-      return `Connecting - ${job.filename}`;
+      return `Connecting · ${job.filename}`;
     default:
       return pctKnown !== null ? `${Math.floor(pctKnown)}% ${job.filename}` : job.filename;
   }
 }
 
-function computeBarClass(state: JobState, totalKnown: boolean): string {
-  if (state === 'completed') return 'done';
-  if (state === 'paused' || state === 'pausing') return 'paused';
-  if (state === 'failed' || state === 'cancelled') return 'failed';
-  if ((!totalKnown || state === 'verifying') && (state === 'downloading' || state === 'probing' || state === 'verifying')) return 'unknown';
-  return '';
+function getStateColor(state?: JobState): string {
+  switch (state) {
+    case 'completed':
+      return 'var(--green)';
+    case 'paused':
+    case 'pausing':
+    case 'queued':
+    case 'scheduled':
+      return 'var(--purple)';
+    case 'failed':
+    case 'cancelled':
+      return 'var(--pink)';
+    default:
+      return 'var(--red-1)';
+  }
 }
 
 export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
@@ -156,14 +160,12 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     typeof document !== 'undefined' ? document.visibilityState === 'visible' : true
   );
 
-  // Speed limiter tab controlled UI state
   const [limiterEnabled, setLimiterEnabled] = useState(false);
   const [limiterKbpsInput, setLimiterKbpsInput] = useState<string>(String(DEFAULT_SPEED_KBPS));
   const limiterInitializedRef = useRef(false);
   const limiterEditingRef = useRef(false);
   const limiterDebounceRef = useRef<number | null>(null);
 
-  // Completion options tab state
   const [completionOpts, setCompletionOpts] = useState<DownloadCompletionOptions>({
     close_on_complete: false,
     notify_on_complete: false,
@@ -174,7 +176,6 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
   const lastMeasuredHeightRef = useRef<number>(0);
   const pendingProgressRef = useRef<DownloadProgress | null>(null);
   const actionLockRef = useRef(false);
-  const themePrefRef = useRef<string>('system');
   const targetIdRef = useRef<string | null>(targetId);
   const compactRef = useRef(compact);
   const activeTabRef = useRef(activeTab);
@@ -189,43 +190,23 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
 
-  // Apply reactive theme, accent & motion across MainWindow -> ProgressWindow
+  // Apply single red neon dark surface + low-resource glow preference
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const paramTheme = params.get('theme') || undefined;
-    const paramAccent = params.get('accent') || undefined;
-    const stored = readStoredAppearance();
-
-    const initTheme = paramTheme || stored.theme || 'system';
-    const initAccent = paramAccent || stored.accent || 'indigo';
-    themePrefRef.current = initTheme;
-    applyDocumentAppearance(initTheme, initAccent, stored.motion);
+    applyDocumentFlags(readLowResourceMode());
 
     invoke<AppSettings | null>('get_engine_settings')
       .then((s) => {
         if (s) {
-          const nextTheme = paramTheme || s.theme || initTheme;
-          const nextAccent = paramAccent || s.accent || initAccent;
-          themePrefRef.current = nextTheme;
-          applyDocumentAppearance(nextTheme, nextAccent, Boolean(s.motion));
+          applyDocumentFlags(Boolean(s.lowResourceMode));
         }
       })
       .catch(() => {});
-
-    const mql = window.matchMedia('(prefers-color-scheme: dark)');
-    const onSystemChange = () => {
-      if (themePrefRef.current === 'system') {
-        applyDocumentAppearance('system', document.documentElement.dataset.accent, document.documentElement.dataset.reduceMotion === 'true');
-      }
-    };
-    mql.addEventListener('change', onSystemChange);
 
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'tori_settings_v2' && e.newValue) {
         try {
           const parsed = JSON.parse(e.newValue);
-          themePrefRef.current = parsed.theme || 'system';
-          applyDocumentAppearance(parsed.theme, parsed.accent, Boolean(parsed.motion));
+          applyDocumentFlags(Boolean(parsed?.lowResourceMode));
         } catch {
           // ignore
         }
@@ -234,15 +215,12 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     window.addEventListener('storage', onStorage);
 
     const unlistenSettings = listen<AppSettings>('settings-updated', (ev) => {
-      const s = ev.payload;
-      if (s) {
-        themePrefRef.current = s.theme || 'system';
-        applyDocumentAppearance(s.theme, s.accent, Boolean(s.motion));
+      if (ev.payload) {
+        applyDocumentFlags(Boolean(ev.payload.lowResourceMode));
       }
     });
 
     return () => {
-      mql.removeEventListener('change', onSystemChange);
       window.removeEventListener('storage', onStorage);
       unlistenSettings.then((fn) => fn()).catch(() => {});
     };
@@ -275,16 +253,10 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
           ),
         ]);
 
-        if (!fetchedJob) {
-          return;
-        }
+        if (!fetchedJob) return;
         setJob(fetchedJob);
-        if (fetchedDetails) {
-          syncDetailsFromBackend(fetchedDetails);
-        }
-        if (fetchedOpts) {
-          setCompletionOpts(fetchedOpts);
-        }
+        if (fetchedDetails) syncDetailsFromBackend(fetchedDetails);
+        if (fetchedOpts) setCompletionOpts(fetchedOpts);
       } catch (err) {
         console.error('Failed to refresh progress window state:', err);
       }
@@ -300,7 +272,6 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     }
   }, []);
 
-  // Resolve target download ID if none passed via URL, and load initial state
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -326,7 +297,6 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     };
   }, [refreshFullState]);
 
-  // Listen to backend download events & restore/delete notifications
   useEffect(() => {
     let disposed = false;
 
@@ -337,7 +307,6 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
       if (!curId) return;
 
       if (ev.type === 'Progress' && ev.payload.id === curId) {
-        // Buffer progress updates; interval commits strictly at <= 1 Hz
         pendingProgressRef.current = ev.payload;
       } else if (ev.type === 'V2Progress' && ev.payload.task_id === curId) {
         const v2 = ev.payload;
@@ -365,12 +334,12 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
               v2.stage === 'COMPLETED'
                 ? 'completed'
                 : v2.stage === 'FAILED'
-                ? 'failed'
-                : v2.stage === 'PAUSED'
-                ? 'paused'
-                : v2.stage === 'CANCELED'
-                ? 'cancelled'
-                : prev.state,
+                  ? 'failed'
+                  : v2.stage === 'PAUSED'
+                    ? 'paused'
+                    : v2.stage === 'CANCELED'
+                      ? 'cancelled'
+                      : prev.state,
           };
         });
       } else if (ev.type === 'StateChanged' && ev.payload.id === curId) {
@@ -423,7 +392,6 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     };
   }, [closePopupWindow, refreshFullState]);
 
-  // Strict <= 1 Hz UI progress/telemetry commit loop (active ONLY while downloading & visible)
   const jobState = job?.state;
   useEffect(() => {
     if (!targetId || !isVisible || !jobState || !isTransferActive(jobState)) {
@@ -467,7 +435,6 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     };
   }, [targetId, isVisible, jobState, syncDetailsFromBackend]);
 
-  // Save window position after manual drags
   useEffect(() => {
     let unlistenMove: (() => void) | undefined;
     let moveTimer: number | null = null;
@@ -475,9 +442,7 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
       const win = getCurrentWebviewWindow();
       win
         .onMoved((ev) => {
-          if (moveTimer !== null) {
-            window.clearTimeout(moveTimer);
-          }
+          if (moveTimer !== null) window.clearTimeout(moveTimer);
           moveTimer = window.setTimeout(async () => {
             try {
               const scale = await win.scaleFactor();
@@ -502,15 +467,14 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     };
   }, []);
 
-  // Resize native WebView2 window height cleanly to match .dl-win without slack or clipping
   useLayoutEffect(() => {
     const syncWindowHeight = () => {
       if (!winRef.current) return;
       const measured = Math.ceil(winRef.current.getBoundingClientRect().height);
-      const targetHeight = Math.max(36, measured);
+      const targetHeight = Math.max(39, measured);
       if (Math.abs(lastMeasuredHeightRef.current - targetHeight) >= 1) {
         lastMeasuredHeightRef.current = targetHeight;
-        invoke('update_toast_bounds', { width: 460, height: targetHeight }).catch(() => {});
+        invoke('update_toast_bounds', { width: 480, height: targetHeight }).catch(() => {});
       }
     };
 
@@ -518,9 +482,7 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     if (!winRef.current) return;
     const ro = new ResizeObserver(syncWindowHeight);
     ro.observe(winRef.current);
-    return () => {
-      ro.disconnect();
-    };
+    return () => ro.disconnect();
   }, [compact, activeTab, job?.state, job?.error_message, details?.chunks.length]);
 
   const pctKnown = useMemo<number | null>(() => {
@@ -535,7 +497,6 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
 
   const windowTitle = useMemo(() => formatWindowTitle(job, pctKnown), [job, pctKnown]);
 
-  // Keep native OS title in sync at <= 1 Hz with window bar title
   useEffect(() => {
     try {
       getCurrentWebviewWindow().setTitle(windowTitle).catch(() => {});
@@ -573,7 +534,10 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     async (enabled: boolean, kbpsStr: string) => {
       if (!targetId) return;
       const parsed = parseInt(kbpsStr, 10);
-      const safeKbps = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 1_048_576) : DEFAULT_SPEED_KBPS;
+      const safeKbps =
+        Number.isFinite(parsed) && parsed > 0
+          ? Math.min(parsed, 1_048_576)
+          : DEFAULT_SPEED_KBPS;
       if (enabled && (!Number.isFinite(parsed) || parsed <= 0)) {
         setLimiterKbpsInput(String(safeKbps));
       }
@@ -639,9 +603,13 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     };
   }, []);
 
-  const totalBytesKnown = Boolean(job && job.total_bytes != null && job.total_bytes > 0);
   const barWidthPct = pctKnown !== null ? pctKnown : job?.state === 'completed' ? 100 : 0;
-  const barStateCls = job ? computeBarClass(job.state, totalBytesKnown) : '';
+  const totalBytesKnown = Boolean(job && job.total_bytes != null && job.total_bytes > 0);
+  const isUnknownBar =
+    Boolean(job) &&
+    (!totalBytesKnown || job?.state === 'verifying') &&
+    (job?.state === 'downloading' || job?.state === 'probing' || job?.state === 'verifying');
+  const rcColor = getStateColor(job?.state);
 
   const segments = useMemo<ChunkRecord[]>(() => {
     if (!job) return [];
@@ -673,42 +641,41 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     [segments]
   );
 
-  const statusMeta = job ? formatStatusLabel(job) : { text: 'Loading…', cls: 'v' };
+  const statusMeta = job ? formatStatusLabel(job) : { text: 'Loading…', cls: 'ac2' };
 
   const downloadedText = useMemo(() => {
-    if (!job) return '--';
-    const dStr = fmtB(job.downloaded_bytes);
+    if (!job) return '—';
+    const dStr = fmtBExact(job.state === 'completed' && job.total_bytes ? job.total_bytes : job.downloaded_bytes);
     if (pctKnown !== null) {
-      return `${dStr} ( ${pctKnown.toFixed(2)} % )`;
+      return `${dStr}  ( ${pctKnown.toFixed(2)} % )`;
     }
     return dStr;
   }, [job, pctKnown]);
 
   const transferRateText = useMemo(() => {
-    if (!job) return '--';
+    if (!job) return '—';
     if (job.state === 'downloading' || job.state === 'probing') {
       return job.speed_bps && job.speed_bps > 0 ? fmtSp(job.speed_bps) : '0 KB/s';
     }
-    return '--';
+    return '—';
   }, [job]);
 
   const timeLeftText = useMemo(() => {
-    if (!job) return '--';
-    if (job.state === 'completed') return '0 sec';
+    if (!job) return '—';
+    if (job.state === 'completed') return 'Finished';
     if (job.state === 'downloading') return fmtT(job.eta_seconds);
-    return '--';
+    return '—';
   }, [job]);
 
-  // Footer button definitions & hint
   const renderFooter = () => {
     if (!job) {
       return (
-        <div className="dl-foot">
+        <div className="dl-pf">
           <span className="dl-hint">Loading download details…</span>
-          <button type="button" className="dl-btn" onClick={closePopupWindow}>
+          <button type="button" className="dl-bt" onClick={closePopupWindow}>
             Close
           </button>
-          <button type="button" className="dl-btn pri" disabled>
+          <button type="button" className="dl-bt" disabled>
             Pause
           </button>
         </div>
@@ -720,20 +687,19 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
 
     if (st === 'completed') {
       return (
-        <div className="dl-foot">
-          <span className="dl-hint" title={job.target_path}>
-            <button
-              type="button"
-              className="dl-hint-link"
-              onClick={() => runAction(() => invoke('open_folder', { path: job.target_path }))}
-              title={`Open folder: ${folderLabel}`}
-            >
-              Open containing folder
-            </button>
-          </span>
+        <div className="dl-pf">
           <button
             type="button"
-            className="dl-btn"
+            className="dl-gh"
+            onClick={() => runAction(() => invoke('open_folder', { path: job.target_path }))}
+            title={`Open folder: ${folderLabel}`}
+          >
+            <ToriIcon name="fd" />
+            <span>Open folder</span>
+          </button>
+          <button
+            type="button"
+            className="dl-bt"
             disabled={actionBusy}
             onClick={closePopupWindow}
           >
@@ -741,7 +707,7 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
           </button>
           <button
             type="button"
-            className="dl-btn pri"
+            className="dl-bt def"
             disabled={actionBusy}
             onClick={() => runAction(() => invoke('open_file', { path: job.target_path }))}
           >
@@ -754,16 +720,16 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     if (st === 'failed' || st === 'cancelled') {
       const hintTxt =
         st === 'failed'
-          ? job.error_message || 'Download interrupted'
-          : 'Download cancelled';
+          ? job.error_message || 'Connection lost'
+          : 'Cancelled';
       return (
-        <div className="dl-foot">
+        <div className="dl-pf">
           <span className="dl-hint" title={hintTxt}>
             {hintTxt}
           </span>
           <button
             type="button"
-            className="dl-btn"
+            className="dl-bt"
             disabled={actionBusy}
             onClick={closePopupWindow}
           >
@@ -771,7 +737,7 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
           </button>
           <button
             type="button"
-            className="dl-btn pri"
+            className="dl-bt def"
             disabled={actionBusy}
             onClick={() => runAction(() => invoke('retry_download', { id: job.id }))}
           >
@@ -783,11 +749,11 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
 
     if (st === 'paused') {
       return (
-        <div className="dl-foot">
-          <span className="dl-hint">Download paused</span>
+        <div className="dl-pf">
+          <span className="dl-hint">Paused</span>
           <button
             type="button"
-            className="dl-btn"
+            className="dl-bt"
             disabled={actionBusy}
             onClick={() => runAction(() => invoke('cancel_download', { id: job.id }))}
           >
@@ -795,7 +761,7 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
           </button>
           <button
             type="button"
-            className="dl-btn pri"
+            className="dl-bt def"
             disabled={actionBusy}
             onClick={() => runAction(() => invoke('resume_download', { id: job.id }))}
           >
@@ -807,17 +773,17 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
 
     if (st === 'verifying') {
       return (
-        <div className="dl-foot">
+        <div className="dl-pf">
           <span className="dl-hint">Finalizing file on disk…</span>
           <button
             type="button"
-            className="dl-btn"
+            className="dl-bt"
             disabled={actionBusy}
             onClick={closePopupWindow}
           >
             Close
           </button>
-          <button type="button" className="dl-btn pri" disabled>
+          <button type="button" className="dl-bt def" disabled>
             Saving…
           </button>
         </div>
@@ -828,22 +794,16 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
     const activeHint =
       activeLimitBps > 0
         ? `Speed limit: ${Math.max(1, Math.round(activeLimitBps / 1000))} KB/s`
-        : st === 'queued'
-        ? 'Waiting in queue…'
-        : st === 'scheduled'
-        ? 'Scheduled download'
-        : st === 'probing'
-        ? 'Negotiating connections…'
-        : 'Transferring data…';
+        : `${activeConnections} connections active`;
 
     return (
-      <div className="dl-foot">
+      <div className="dl-pf">
         <span className="dl-hint" title={activeHint}>
           {activeHint}
         </span>
         <button
           type="button"
-          className="dl-btn"
+          className="dl-bt"
           disabled={actionBusy}
           onClick={() => runAction(() => invoke('cancel_download', { id: job.id }))}
         >
@@ -851,7 +811,7 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
         </button>
         <button
           type="button"
-          className="dl-btn pri"
+          className="dl-bt def"
           disabled={actionBusy || st === 'pausing'}
           onClick={() => runAction(() => invoke('pause_download', { id: job.id }))}
         >
@@ -866,140 +826,147 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
       <div
         ref={winRef}
         id="w"
-        className={compact ? 'dl-win m' : 'dl-win'}
+        className={compact ? 'dl-pop m' : 'dl-pop'}
+        style={{ '--rc': rcColor } as React.CSSProperties}
         data-job-id={job?.id || targetId || ''}
         data-state={job?.state || 'loading'}
       >
-        {/* Titlebar (.wbar) */}
         <div
-          className="dl-wbar"
+          className="dl-tbar"
           onMouseDown={handleTitleMouseDown}
           onDoubleClick={() => compact && setCompact(false)}
           title={job?.filename || windowTitle}
         >
-          <span id="wt" className="dl-wbar-title">
+          <ToriLogo size={20} variant="256" className="dl-sm" alt="" />
+          <span id="wt" className="dl-tt">
             {windowTitle}
           </span>
-          <div className="dl-wc">
+          <span className="dl-wc">
             <button
               type="button"
               id="mn"
-              className="dl-mn"
-              title={compact ? 'Restore Progress Window' : 'Minimize to Compact Bar'}
-              aria-label={compact ? 'Restore Progress Window' : 'Minimize to Compact Bar'}
+              className="dl-wcb"
+              title={compact ? 'Restore Progress Window' : 'Minimize to thin progress bar'}
+              aria-label={compact ? 'Restore Progress Window' : 'Minimize'}
               onClick={() => setCompact((c) => !c)}
             >
               {compact ? (
                 <svg viewBox="0 0 10 10" aria-hidden="true">
-                  <rect x="2" y="2" width="6" height="6" rx="0.5" />
+                  <rect x="0.5" y="0.5" width="9" height="9" rx="1" />
                 </svg>
               ) : (
                 <svg viewBox="0 0 10 10" aria-hidden="true">
-                  <path d="M1.5 5h7" />
+                  <path d="M0 5h10" />
                 </svg>
               )}
             </button>
             <button
               type="button"
               id="cl"
-              className="dl-cl"
-              title="Close window (download continues in background)"
-              aria-label="Close Progress Window"
+              className="dl-wcb dl-cl"
+              title="Close (download keeps running)"
+              aria-label="Close"
               onClick={closePopupWindow}
             >
               <svg viewBox="0 0 10 10" aria-hidden="true">
-                <path d="M2 2l6 6M8 2L2 8" />
+                <path d="M0 0l10 10M10 0L0 10" />
               </svg>
             </button>
-          </div>
+          </span>
         </div>
 
-        {/* Compact Progress Strip (.mini) */}
         <div className="dl-mini" aria-hidden={!compact}>
-          <i className={barStateCls} style={{ width: `${barWidthPct.toFixed(2)}%` }} />
+          <i
+            className={isUnknownBar ? 'unknown' : ''}
+            style={{ width: isUnknownBar ? '100%' : `${barWidthPct.toFixed(2)}%` }}
+          />
         </div>
 
-        {/* 3 Navigation Tabs */}
-        <div className="dl-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'status'}
-            data-tab="status"
-            className={`dl-tab ${activeTab === 'status' ? 'on' : ''}`}
-            onClick={() => setActiveTab('status')}
-          >
-            Download status
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'limiter'}
-            data-tab="limiter"
-            className={`dl-tab ${activeTab === 'limiter' ? 'on' : ''}`}
-            onClick={() => setActiveTab('limiter')}
-          >
-            Speed limiter
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'completion'}
-            data-tab="completion"
-            className={`dl-tab ${activeTab === 'completion' ? 'on' : ''}`}
-            onClick={() => setActiveTab('completion')}
-          >
-            Options on completion
-          </button>
-        </div>
+        <div className="dl-pm">
+          <div className="dl-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'status'}
+              className={activeTab === 'status' ? 'on' : ''}
+              onClick={() => setActiveTab('status')}
+            >
+              Download status
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'limiter'}
+              className={activeTab === 'limiter' ? 'on' : ''}
+              onClick={() => setActiveTab('limiter')}
+            >
+              Speed limiter
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'completion'}
+              className={activeTab === 'completion' ? 'on' : ''}
+              onClick={() => setActiveTab('completion')}
+            >
+              Options on completion
+            </button>
+          </div>
 
-        {/* Tab 1: Download status */}
-        {activeTab === 'status' && (
-          <div className="dl-pane" data-pane="status">
-            <div className="dl-grid">
-              <span className="k">URL</span>
-              <span className="v" title={job?.url || ''}>
-                {job?.url || '--'}
-              </span>
-
-              <span className="k">Status</span>
-              <span className={statusMeta.cls} title={job?.error_message || statusMeta.text}>
-                {statusMeta.text}
-              </span>
-
-              <span className="k">File size</span>
-              <span className="v">{job ? fmtB(job.total_bytes) : '--'}</span>
-
-              <span className="k">Downloaded</span>
-              <span className="v">{downloadedText}</span>
-
-              <span className="k">Transfer rate</span>
-              <span className="v">{transferRateText}</span>
-
-              <span className="k">Time left</span>
-              <span className="v">{timeLeftText}</span>
-
-              <span className="k">Resume capability</span>
-              <span className={job?.is_resumable ? 'v g' : 'v'}>
-                {job ? (job.is_resumable ? 'Yes' : 'No') : '--'}
-              </span>
-            </div>
-
-            {job?.state === 'failed' && job.error_message && (
-              <div className="dl-err-banner" title={job.error_message}>
-                {job.error_message}
+          {activeTab === 'status' && (
+            <div className="dl-pane" data-pane="status">
+              <div className="dl-pu" title={job?.url || ''}>
+                {job?.url || '—'}
               </div>
-            )}
 
-            <div className="dl-bw" aria-label="Overall progress">
-              <div
-                className={`dl-bar ${barStateCls}`}
-                style={{ width: `${barWidthPct.toFixed(2)}%` }}
-              />
-            </div>
+              <div className="dl-r">
+                <span>Status</span>
+                <b className={statusMeta.cls} title={job?.error_message || statusMeta.text}>
+                  {statusMeta.text}
+                </b>
+              </div>
 
-            <div className="dl-seg">
-              <div className="dl-seg-hdr">
+              <div className="dl-r">
+                <span>File size</span>
+                <b>{job ? fmtBExact(job.total_bytes) : '—'}</b>
+              </div>
+
+              <div className="dl-r">
+                <span>Downloaded</span>
+                <b>{downloadedText}</b>
+              </div>
+
+              <div className="dl-r">
+                <span>Transfer rate</span>
+                <b>{transferRateText}</b>
+              </div>
+
+              <div className="dl-r">
+                <span>Time left</span>
+                <b>{timeLeftText}</b>
+              </div>
+
+              <div className="dl-r">
+                <span>Resume capability</span>
+                <b className={job?.is_resumable ? 'ok' : ''}>
+                  {job ? (job.is_resumable ? 'Yes' : 'No') : '—'}
+                </b>
+              </div>
+
+              {job?.state === 'failed' && job.error_message && (
+                <div className="dl-err-banner" title={job.error_message}>
+                  {job.error_message}
+                </div>
+              )}
+
+              <div className="dl-pbw" aria-label="Overall progress">
+                <i
+                  className={isUnknownBar ? 'unknown' : ''}
+                  style={{ width: isUnknownBar ? '100%' : `${barWidthPct.toFixed(2)}%` }}
+                />
+              </div>
+
+              <div className="dl-sl">
                 <span>
                   Connections : <b id="dl-conn-count">{activeConnections}</b>
                 </span>
@@ -1009,9 +976,11 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
                   </span>
                 )}
               </div>
-              <div className="dl-sg">
+
+              <div className="dl-seg">
                 {segments.map((seg) => {
-                  const span = seg.end_byte >= seg.start_byte ? seg.end_byte - seg.start_byte + 1 : 0;
+                  const span =
+                    seg.end_byte >= seg.start_byte ? seg.end_byte - seg.start_byte + 1 : 0;
                   let segPct = 0;
                   if (seg.is_complete || job?.state === 'completed') {
                     segPct = 100;
@@ -1020,138 +989,127 @@ export const DownloadToast: React.FC<DownloadToastProps> = ({ initialId }) => {
                   } else if (seg.written_bytes > 0 && isTransferActive(job?.state || 'downloading')) {
                     segPct = 50;
                   }
-                  const segCls =
-                    seg.is_complete || job?.state === 'completed'
-                      ? 'done'
-                      : job?.state === 'paused' || job?.state === 'pausing'
-                      ? 'paused'
-                      : job?.state === 'failed' || job?.state === 'cancelled'
-                      ? 'failed'
-                      : '';
                   return (
-                    <i key={seg.chunk_index} title={`Part ${seg.chunk_index + 1}: ${segPct.toFixed(0)}%`}>
-                      <b className={segCls} style={{ width: `${segPct.toFixed(1)}%` }} />
-                    </i>
+                    <div
+                      key={seg.chunk_index}
+                      className="dl-sg"
+                      title={`Part ${seg.chunk_index + 1}: ${segPct.toFixed(0)}%`}
+                    >
+                      <i style={{ width: `${segPct.toFixed(1)}%` }} />
+                    </div>
                   );
                 })}
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Tab 2: Speed limiter */}
-        {activeTab === 'limiter' && (
-          <div className="dl-pane" data-pane="limiter">
-            <label className="dl-opt-row" htmlFor="dl-lim-enable">
-              <input
-                id="dl-lim-enable"
-                type="checkbox"
-                checked={limiterEnabled}
-                onChange={(e) => handleToggleLimiter(e.target.checked)}
-              />
-              <span>Use speed limiter</span>
-            </label>
+          {activeTab === 'limiter' && (
+            <div className="dl-pane" data-pane="limiter">
+              <div className="dl-ck">
+                <ToggleSwitch
+                  id="dl-lim-enable"
+                  checked={limiterEnabled}
+                  onChange={handleToggleLimiter}
+                  ariaLabel="Use speed limiter"
+                />
+                <label htmlFor="dl-lim-enable">Use speed limiter</label>
+              </div>
 
-            <div className={`dl-fr ${!limiterEnabled ? 'dis' : ''}`}>
-              <span>Maximum speed</span>
-              <input
-                id="dl-lim-value"
-                className="dl-fi"
-                type="number"
-                min={1}
-                max={1048576}
-                disabled={!limiterEnabled}
-                value={limiterKbpsInput}
-                onFocus={() => {
-                  limiterEditingRef.current = true;
-                }}
-                onChange={(e) => handleKbpsChange(e.target.value)}
-                onBlur={() => {
-                  limiterEditingRef.current = false;
-                  if (limiterEnabled) {
-                    if (limiterDebounceRef.current !== null) {
-                      window.clearTimeout(limiterDebounceRef.current);
-                      limiterDebounceRef.current = null;
-                    }
-                    commitSpeedLimit(true, limiterKbpsInput);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && limiterEnabled) {
-                    if (limiterDebounceRef.current !== null) {
-                      window.clearTimeout(limiterDebounceRef.current);
-                      limiterDebounceRef.current = null;
-                    }
-                    commitSpeedLimit(true, limiterKbpsInput);
-                  }
-                }}
-              />
-              <span>KB/s</span>
+              <div className={`dl-r ${!limiterEnabled ? 'dis' : ''}`}>
+                <span>Maximum speed</span>
+                <b>
+                  <input
+                    id="dl-lim-value"
+                    className="dl-fi"
+                    type="number"
+                    min={1}
+                    max={1048576}
+                    disabled={!limiterEnabled}
+                    value={limiterKbpsInput}
+                    onFocus={() => {
+                      limiterEditingRef.current = true;
+                    }}
+                    onChange={(e) => handleKbpsChange(e.target.value)}
+                    onBlur={() => {
+                      limiterEditingRef.current = false;
+                      if (limiterEnabled) {
+                        if (limiterDebounceRef.current !== null) {
+                          window.clearTimeout(limiterDebounceRef.current);
+                          limiterDebounceRef.current = null;
+                        }
+                        commitSpeedLimit(true, limiterKbpsInput);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && limiterEnabled) {
+                        if (limiterDebounceRef.current !== null) {
+                          window.clearTimeout(limiterDebounceRef.current);
+                          limiterDebounceRef.current = null;
+                        }
+                        commitSpeedLimit(true, limiterKbpsInput);
+                      }
+                    }}
+                  />{' '}
+                  KB/s
+                </b>
+              </div>
+
+              <div className="dl-note">
+                {limiterEnabled
+                  ? `Throttles this download immediately to ${Math.max(
+                      1,
+                      parseInt(limiterKbpsInput, 10) || DEFAULT_SPEED_KBPS
+                    )} KB/s without affecting global settings.`
+                  : 'Enable to cap bandwidth for this download without affecting other active transfers.'}
+                {details && details.global_speed_limit_bps > 0 && (
+                  <div>
+                    Global Settings limiter is active at{' '}
+                    {Math.max(1, Math.round(details.global_speed_limit_bps / 1024))} KB/s.
+                  </div>
+                )}
+              </div>
             </div>
+          )}
 
-            <div className="dl-note">
-              {limiterEnabled
-                ? `Throttles this download immediately to ${Math.max(
-                    1,
-                    parseInt(limiterKbpsInput, 10) || DEFAULT_SPEED_KBPS
-                  )} KB/s without affecting global settings.`
-                : 'Enable to cap bandwidth for this download without affecting other active transfers.'}
-              {details && details.global_speed_limit_bps > 0 && (
-                <div>
-                  Global Settings limiter is also active at{' '}
-                  {Math.max(1, Math.round(details.global_speed_limit_bps / 1024))} KB/s.
-                </div>
-              )}
+          {activeTab === 'completion' && (
+            <div className="dl-pane" data-pane="completion">
+              <div className="dl-ck">
+                <ToggleSwitch
+                  id="dl-opt-close"
+                  checked={completionOpts.close_on_complete}
+                  onChange={(checked) => handleCompletionOptionChange('close_on_complete', checked)}
+                  ariaLabel="Close this window when the download completes"
+                />
+                <label htmlFor="dl-opt-close">Close this window when the download completes</label>
+              </div>
+
+              <div className="dl-ck">
+                <ToggleSwitch
+                  id="dl-opt-notify"
+                  checked={completionOpts.notify_on_complete}
+                  onChange={(checked) => handleCompletionOptionChange('notify_on_complete', checked)}
+                  ariaLabel="Show a notification when complete"
+                />
+                <label htmlFor="dl-opt-notify">Show a notification when complete</label>
+              </div>
+
+              <div className="dl-ck">
+                <ToggleSwitch
+                  id="dl-opt-open"
+                  checked={completionOpts.open_on_complete}
+                  onChange={(checked) => handleCompletionOptionChange('open_on_complete', checked)}
+                  ariaLabel="Open the file when complete"
+                />
+                <label htmlFor="dl-opt-open">Open the file when complete</label>
+              </div>
+
+              <div className="dl-note">
+                Saved automatically for this download and enforced even if you close this window.
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
 
-        {/* Tab 3: Options on completion */}
-        {activeTab === 'completion' && (
-          <div className="dl-pane" data-pane="completion">
-            <label className="dl-opt-row" htmlFor="dl-opt-close">
-              <input
-                id="dl-opt-close"
-                type="checkbox"
-                checked={completionOpts.close_on_complete}
-                onChange={(e) =>
-                  handleCompletionOptionChange('close_on_complete', e.target.checked)
-                }
-              />
-              <span>Close this window when the download completes</span>
-            </label>
-
-            <label className="dl-opt-row" htmlFor="dl-opt-notify">
-              <input
-                id="dl-opt-notify"
-                type="checkbox"
-                checked={completionOpts.notify_on_complete}
-                onChange={(e) =>
-                  handleCompletionOptionChange('notify_on_complete', e.target.checked)
-                }
-              />
-              <span>Show a notification when complete</span>
-            </label>
-
-            <label className="dl-opt-row" htmlFor="dl-opt-open">
-              <input
-                id="dl-opt-open"
-                type="checkbox"
-                checked={completionOpts.open_on_complete}
-                onChange={(e) =>
-                  handleCompletionOptionChange('open_on_complete', e.target.checked)
-                }
-              />
-              <span>Open the file when complete</span>
-            </label>
-
-            <div className="dl-note">
-              Saved automatically for this download and enforced even if you close this window.
-            </div>
-          </div>
-        )}
-
-        {/* Fixed 2-button Footer (.foot) */}
         {renderFooter()}
       </div>
     </div>

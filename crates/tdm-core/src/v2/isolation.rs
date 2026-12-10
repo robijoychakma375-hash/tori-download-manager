@@ -76,6 +76,20 @@ impl fmt::Display for IsolationError {
 impl std::error::Error for IsolationError {}
 
 impl IsolationConfig {
+    /// Returns true if isolated QA environment variables (`TORI_QA_PROFILE` or `TORI_DATA_DIR`)
+    /// are currently set and non-empty.
+    pub fn is_env_active() -> bool {
+        let has_profile = std::env::var("TORI_QA_PROFILE")
+            .ok()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let has_data_dir = std::env::var("TORI_DATA_DIR")
+            .ok()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        has_profile || has_data_dir
+    }
+
     /// Resolves the effective isolation configuration based on environment variables.
     ///
     /// If neither `TORI_QA_PROFILE` nor `TORI_DATA_DIR` is set, returns standard production configuration.

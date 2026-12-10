@@ -256,6 +256,16 @@ impl From<V2Error> for EngineError {
             V2Error::InputValidation(m) | V2Error::InvalidTaskPlan(m) => EngineError::InvalidUrl(m),
             V2Error::SecurityPolicyRejected(m) => EngineError::InvalidUrl(m),
             V2Error::InvalidDestinationPath(m) => EngineError::InvalidDestination(m),
+            V2Error::InvalidRange(m) => EngineError::InvalidRangeHeader(m),
+            V2Error::ResourceChanged {
+                field: _,
+                expected,
+                actual,
+            } => EngineError::ETagMismatch {
+                expected: Some(expected),
+                actual: Some(actual),
+            },
+            V2Error::TransferCancelled | V2Error::ProcessingCancelled => EngineError::Cancelled,
             other => EngineError::Other(other.to_string()),
         }
     }

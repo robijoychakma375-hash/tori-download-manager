@@ -180,6 +180,37 @@ pub fn run() {
         }
     }
 
+    // Clean one-time single-theme settings migration without touching user downloads or engine settings
+    let already_migrated_single_theme = db
+        .get_setting("single_theme_migrated_v2")
+        .ok()
+        .flatten()
+        .is_some();
+
+    if !already_migrated_single_theme {
+        if let Ok(Some(saved)) = db.get_setting("app_settings") {
+            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&saved) {
+                if let Some(map) = val.as_object_mut() {
+                    let had_motion = map.remove("motion").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if had_motion && !map.contains_key("lowResourceMode") {
+                        map.insert("lowResourceMode".to_string(), serde_json::Value::Bool(true));
+                    }
+                    map.remove("theme");
+                    map.remove("accent");
+                    if let Ok(serialized) = serde_json::to_string(&val) {
+                        let _ = db.set_setting("app_settings", &serialized);
+                    }
+                }
+            }
+        }
+        let _ = db.set_setting("single_theme_migrated_v2", "true");
+        lifecycle::log_event(
+            "APP",
+            "SINGLE_THEME_MIGRATED",
+            "Normalized legacy multi-theme settings to the single TORI dark theme while preserving all user preferences",
+        );
+    }
+
     // Restore persisted engine settings from SQLite if present
     if let Ok(Some(saved)) = db.get_setting("app_settings") {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&saved) {

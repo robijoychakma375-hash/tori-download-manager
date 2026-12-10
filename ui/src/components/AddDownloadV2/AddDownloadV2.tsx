@@ -11,10 +11,10 @@ import {
 import {
   AudioIcon,
   CloseIcon,
-  DownloadArrowIcon,
   InfoCircleIcon,
   VideoIcon,
 } from './AddDownloadV2Icons';
+import { ToriLogo } from '../Icons';
 import { DownloadUrlInput } from './DownloadUrlInput';
 import { DiscoveryStatus } from './DiscoveryStatus';
 import { DiscoveryError } from './DiscoveryError';
@@ -221,7 +221,7 @@ export const AddDownloadV2: React.FC<AddDownloadV2Props> = ({
       <header className="addv2-header">
         <div className="addv2-title-wrap">
           <span className="addv2-brand-dot" aria-hidden="true">
-            <DownloadArrowIcon />
+            <ToriLogo size={20} variant="256" alt="" />
           </span>
           <h1 id="addv2-dialog-title" className="addv2-title">
             Add New Download

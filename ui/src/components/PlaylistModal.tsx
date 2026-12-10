@@ -94,7 +94,24 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [searchFilter, setSearchFilter] = useState('');
   const [formatId, setFormatId] = useState('best');
-  const [saveDir, setSaveDir] = useState(defaultDir);
+  const [saveDirOverride, setSaveDirOverride] = useState<string | null>(null);
+  const [fetchedDefaultDir, setFetchedDefaultDir] = useState('');
+  const saveDir = saveDirOverride ?? (defaultDir || fetchedDefaultDir);
+
+  useEffect(() => {
+    if (saveDirOverride !== null || defaultDir?.trim()) return;
+    let active = true;
+    invoke<string>('get_default_download_dir')
+      .then((dir) => {
+        if (active && dir?.trim()) {
+          setFetchedDefaultDir(dir.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [defaultDir, saveDirOverride]);
   const [submitting, setSubmitting] = useState(false);
   const resolveTokenRef = useRef(0);
 
@@ -242,21 +259,17 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
 
   return (
     <>
-      <div id="dim" onClick={onClose} />
+      <div className="dim on" onClick={onClose} aria-hidden="true" />
       <div
-        className="win pop"
+        className="pop on"
         id="playlist-modal"
+        role="dialog"
+        aria-modal="true"
         style={{
           width: 'min(660px, calc(100vw - 32px))',
           maxHeight: 'min(620px, calc(100vh - 32px))',
           display: 'flex',
           flexDirection: 'column',
-          background: 'var(--win)',
-          color: 'var(--txt)',
-          border: '1px solid var(--bline)',
-          borderRadius: '8px',
-          boxShadow: '0 20px 40px rgba(0,0,0,0.35)',
-          overflow: 'hidden',
           zIndex: 60,
         }}
       >
@@ -616,7 +629,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                   className="in"
                   style={{ flex: 1, height: 28, fontSize: 12 }}
                   value={saveDir}
-                  onChange={(e) => setSaveDir(e.target.value)}
+                  onChange={(e) => setSaveDirOverride(e.target.value)}
                 />
                 <button
                   type="button"
@@ -630,7 +643,7 @@ export const PlaylistModal: React.FC<PlaylistModalProps> = ({
                         defaultPath: saveDir && saveDir.trim() !== '' ? saveDir : undefined,
                       });
                       if (selected && typeof selected === 'string') {
-                        setSaveDir(selected);
+                        setSaveDirOverride(selected);
                       }
                     } catch (err) {
                       console.error('Failed to select directory via native dialog:', err);

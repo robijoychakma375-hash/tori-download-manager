@@ -347,6 +347,74 @@ impl Database {
         Ok(())
     }
 
+    /// Atomically replaces persisted chunk records and updates `downloaded_bytes` inside one
+    /// `BEGIN IMMEDIATE` transaction so chunk state and progress counters never diverge.
+    pub fn persist_transfer_checkpoint(
+        &self,
+        download_id: &str,
+        chunks: &[ChunkRecord],
+        downloaded_bytes: u64,
+    ) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = Utc::now().to_rfc3339();
+
+        tx.execute(
+            "DELETE FROM download_chunks WHERE download_id = ?1",
+            params![download_id],
+        )?;
+        for chunk in chunks {
+            let start_byte = (chunk.start_byte.min(i64::MAX as u64)) as i64;
+            let end_byte = (chunk.end_byte.min(i64::MAX as u64)) as i64;
+            let written_bytes = (chunk.written_bytes.min(i64::MAX as u64)) as i64;
+            tx.execute(
+                "INSERT INTO download_chunks (
+                    download_id, chunk_index, start_byte, end_byte, written_bytes, is_complete
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    download_id,
+                    chunk.chunk_index,
+                    start_byte,
+                    end_byte,
+                    written_bytes,
+                    chunk.is_complete as i32,
+                ],
+            )?;
+        }
+
+        let dl_i64 = (downloaded_bytes.min(i64::MAX as u64)) as i64;
+        tx.execute(
+            "UPDATE downloads SET downloaded_bytes = ?1, updated_at = ?2 WHERE id = ?3",
+            params![dl_i64, now, download_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Populates missing HTTP entity validators (`etag` / `last_modified`) captured during
+    /// transfer startup without overwriting already-pinned validators.
+    pub fn update_entity_validators(
+        &self,
+        id: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<()> {
+        if etag.is_none() && last_modified.is_none() {
+            return Ok(());
+        }
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE downloads SET
+                etag = COALESCE(etag, ?1),
+                last_modified = COALESCE(last_modified, ?2),
+                updated_at = ?3
+             WHERE id = ?4",
+            params![etag, last_modified, now, id],
+        )?;
+        Ok(())
+    }
+
     pub fn update_thumbnail_url(&self, id: &str, thumbnail_url: &str) -> Result<()> {
         let conn = self.lock_conn()?;
         let now = Utc::now().to_rfc3339();

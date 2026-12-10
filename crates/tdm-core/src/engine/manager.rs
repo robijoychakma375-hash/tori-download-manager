@@ -29,6 +29,41 @@ use crate::types::{
 };
 use rusqlite::OptionalExtension;
 
+struct RunningExecution {
+    generation: u64,
+    cancel_token: CancellationToken,
+    suppress_checkpoint: std::sync::atomic::AtomicBool,
+    done: std::sync::atomic::AtomicBool,
+    done_notify: tokio::sync::Notify,
+}
+
+impl RunningExecution {
+    fn new(generation: u64, cancel_token: CancellationToken) -> Self {
+        Self {
+            generation,
+            cancel_token,
+            suppress_checkpoint: std::sync::atomic::AtomicBool::new(false),
+            done: std::sync::atomic::AtomicBool::new(false),
+            done_notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    async fn wait_finished(&self) {
+        while !self.done.load(Ordering::SeqCst) {
+            let notified = self.done_notify.notified();
+            if self.done.load(Ordering::SeqCst) {
+                break;
+            }
+            notified.await;
+        }
+    }
+
+    fn mark_done(&self) {
+        self.done.store(true, Ordering::SeqCst);
+        self.done_notify.notify_waiters();
+    }
+}
+
 #[derive(Clone)]
 struct ActiveJobTelemetry {
     active_chunk_bounds: Arc<Mutex<HashMap<usize, Arc<AtomicU64>>>>,
@@ -48,6 +83,8 @@ pub struct DownloadManager {
     torrent_manager: Arc<tokio::sync::OnceCell<Arc<crate::torrent::TorrentSessionManager>>>,
     active_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
     stop_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    active_executions: Arc<Mutex<HashMap<String, Arc<RunningExecution>>>>,
+    next_execution_gen: Arc<AtomicU64>,
     max_active_jobs: Arc<AtomicUsize>,
     rate_limiter: Arc<BandwidthLimiter>,
     job_rate_limiters: Arc<Mutex<HashMap<String, Arc<BandwidthLimiter>>>>,
@@ -206,6 +243,8 @@ impl DownloadManager {
 
         let active_tokens = Arc::new(Mutex::new(HashMap::new()));
         let stop_tokens = Arc::new(Mutex::new(HashMap::new()));
+        let active_executions = Arc::new(Mutex::new(HashMap::new()));
+        let next_execution_gen = Arc::new(AtomicU64::new(1));
         let max_active_jobs = Arc::new(AtomicUsize::new(4));
         let rate_limiter = Arc::new(BandwidthLimiter::new(0));
         let job_rate_limiters = Arc::new(Mutex::new(HashMap::new()));
@@ -233,6 +272,8 @@ impl DownloadManager {
         let event_bus_sched = event_bus.clone();
         let active_tokens_sched = Arc::clone(&active_tokens);
         let stop_tokens_sched = Arc::clone(&stop_tokens);
+        let active_executions_sched = Arc::clone(&active_executions);
+        let next_gen_sched = Arc::clone(&next_execution_gen);
         let max_jobs_sched = Arc::clone(&max_active_jobs);
         let client_sched = client.clone();
         let governor_sched = Arc::clone(&governor);
@@ -287,12 +328,15 @@ impl DownloadManager {
                                             &torrent_sched,
                                             &active_tokens_sched,
                                             &stop_tokens_sched,
+                                            &active_executions_sched,
+                                            &next_gen_sched,
                                             &max_jobs_sched,
                                             &rate_limiter_sched,
                                             &job_limiters_sched,
                                             &telemetry_sched,
                                             &max_retries_sched,
                                             &dynamic_seg_sched,
+                                            false,
                                         );
                                         let new_active = active_tokens_sched.lock().unwrap().len();
                                         if new_active <= current_active {
@@ -333,6 +377,8 @@ impl DownloadManager {
             torrent_manager,
             active_tokens,
             stop_tokens,
+            active_executions,
+            next_execution_gen,
             max_active_jobs,
             rate_limiter,
             job_rate_limiters,
@@ -583,25 +629,104 @@ impl DownloadManager {
         self.use_category_by_default.load(Ordering::Relaxed)
     }
 
-    pub fn get_system_download_dir() -> PathBuf {
+    /// Normalizes a Windows/local path string for case-insensitive path equality checks.
+    pub fn normalize_download_dir_key(raw: &str) -> String {
+        let mut norm = raw.trim().replace('/', "\\").to_ascii_lowercase();
+        while norm.len() > 3 && norm.ends_with('\\') {
+            norm.pop();
+        }
+        norm
+    }
+
+    /// Returns true when `raw` matches the historical hardcoded RC placeholder download path.
+    pub fn is_legacy_placeholder_download_dir(raw: &str) -> bool {
+        let legacy_placeholder = ["c:", "users", "user", "downloads"].join("\\");
+        Self::normalize_download_dir_key(raw) == legacy_placeholder
+    }
+
+    /// Returns true when a persisted `dir` setting is empty, syntactically/security invalid,
+    /// collides with production Downloads while in isolated QA mode, or is an orphaned
+    /// legacy hardcoded placeholder on an account whose system Downloads dir differs.
+    pub fn should_ignore_persisted_download_dir(
+        raw: &str,
+        resolved_system_dir: Option<&Path>,
+        is_isolated: bool,
+    ) -> bool {
+        let clean = raw.trim();
+        if clean.is_empty() || clean == "." {
+            return true;
+        }
+        if Self::validate_destination_path(clean).is_err() {
+            return true;
+        }
+        if is_isolated
+            && crate::v2::isolation::IsolationConfig::assert_not_production_downloads(Path::new(
+                clean,
+            ))
+            .is_err()
+        {
+            return true;
+        }
+        if Self::is_legacy_placeholder_download_dir(clean) {
+            if let Some(sys) = resolved_system_dir {
+                if Self::normalize_download_dir_key(&sys.to_string_lossy())
+                    == Self::normalize_download_dir_key(clean)
+                {
+                    return false;
+                }
+            }
+            if !Path::new(clean).is_dir() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Strictly resolves the default Downloads folder from `TORI_DOWNLOADS_DIR`, `USERPROFILE`,
+    /// or `HOME` without falling back to any hardcoded username or current working directory.
+    pub fn try_get_system_download_dir() -> Result<PathBuf> {
         if let Ok(custom) = std::env::var("TORI_DOWNLOADS_DIR") {
             let clean = custom.trim();
             if !clean.is_empty() {
-                return PathBuf::from(clean);
+                if clean == "." {
+                    return Err(EngineError::InvalidDestination(
+                        "Invalid TORI_DOWNLOADS_DIR: relative '.' path rejected.".to_string(),
+                    ));
+                }
+                Self::validate_destination_path(clean)?;
+                let path = PathBuf::from(clean);
+                if crate::v2::isolation::IsolationConfig::is_env_active() {
+                    crate::v2::isolation::IsolationConfig::assert_not_production_downloads(&path)
+                        .map_err(|e| EngineError::InvalidDestination(e.to_string()))?;
+                }
+                return Ok(path);
             }
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
-            let downloads = PathBuf::from(profile).join("Downloads");
-            if downloads.exists() {
-                return downloads;
+            let clean = profile.trim();
+            if !clean.is_empty() {
+                let downloads = PathBuf::from(clean).join("Downloads");
+                Self::validate_destination_path(&downloads.to_string_lossy())?;
+                return Ok(downloads);
             }
-            return downloads;
         }
         if let Ok(home) = std::env::var("HOME") {
-            let downloads = PathBuf::from(home).join("Downloads");
-            return downloads;
+            let clean = home.trim();
+            if !clean.is_empty() {
+                let downloads = PathBuf::from(clean).join("Downloads");
+                Self::validate_destination_path(&downloads.to_string_lossy())?;
+                return Ok(downloads);
+            }
         }
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        Err(EngineError::InvalidDestination(
+            "Could not resolve a default Downloads directory: TORI_DOWNLOADS_DIR, USERPROFILE, and HOME are unset or empty."
+                .to_string(),
+        ))
+    }
+
+    pub fn get_system_download_dir() -> PathBuf {
+        Self::try_get_system_download_dir()
+            .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
     }
 
     pub fn classify_category(hint: &str) -> &'static str {
@@ -795,7 +920,11 @@ impl DownloadManager {
         content_type: Option<&str>,
         explicit_dest: Option<&str>,
     ) -> PathBuf {
-        let default_dir = self.default_download_dir();
+        let sys_default = Self::try_get_system_download_dir().ok();
+        let is_isolated = crate::v2::isolation::IsolationConfig::is_env_active();
+        let default_dir = self.default_download_dir().filter(|dir| {
+            !Self::should_ignore_persisted_download_dir(dir, sys_default.as_deref(), is_isolated)
+        });
         let safe_explicit = explicit_dest.and_then(|d| {
             let clean = d.trim();
             if clean.is_empty() || Self::validate_destination_path(clean).is_err() {
@@ -1168,12 +1297,26 @@ impl DownloadManager {
             token.cancel();
         }
         drop(tokens);
+        if let Some(exec) = self.active_executions.lock().unwrap().get(id).cloned() {
+            exec.cancel_token.cancel();
+        }
 
+        let is_v2 = Self::is_v2_task_in_db(&self.db, id);
         let now = chrono::Utc::now();
         if let Some(sched_time) = scheduled_at {
             if sched_time <= now {
                 // Time has already passed: admit to queue immediately
                 self.db.update_job_scheduled_at(id, None)?;
+                if is_v2 {
+                    let _ = self.db.apply_task_v2_patch(
+                        id,
+                        &crate::db::TaskV2PersistencePatch {
+                            v2_stage: Some(crate::v2::TaskStage::Queued),
+                            failure_info: Some(None),
+                            ..Default::default()
+                        },
+                    );
+                }
                 self.event_bus.emit(DownloadEvent::StateChanged {
                     id: id.to_string(),
                     state: JobState::Queued,
@@ -1183,6 +1326,16 @@ impl DownloadManager {
             } else {
                 // Future time: transition to Scheduled
                 self.db.update_job_scheduled_at(id, Some(sched_time))?;
+                if is_v2 {
+                    let _ = self.db.apply_task_v2_patch(
+                        id,
+                        &crate::db::TaskV2PersistencePatch {
+                            v2_stage: Some(crate::v2::TaskStage::Queued),
+                            failure_info: Some(None),
+                            ..Default::default()
+                        },
+                    );
+                }
                 self.event_bus.emit(DownloadEvent::StateChanged {
                     id: id.to_string(),
                     state: JobState::Scheduled,
@@ -1193,6 +1346,16 @@ impl DownloadManager {
         } else {
             // Cleared schedule: transition to Queued
             self.db.update_job_scheduled_at(id, None)?;
+            if is_v2 {
+                let _ = self.db.apply_task_v2_patch(
+                    id,
+                    &crate::db::TaskV2PersistencePatch {
+                        v2_stage: Some(crate::v2::TaskStage::Queued),
+                        failure_info: Some(None),
+                        ..Default::default()
+                    },
+                );
+            }
             self.event_bus.emit(DownloadEvent::StateChanged {
                 id: id.to_string(),
                 state: JobState::Queued,
@@ -2195,6 +2358,16 @@ impl DownloadManager {
         Ok(())
     }
 
+    pub async fn wait_for_execution_idle(&self, id: &str, timeout: Duration) -> bool {
+        let exec_opt = self.active_executions.lock().unwrap().get(id).cloned();
+        let Some(exec) = exec_opt else {
+            return true;
+        };
+        tokio::time::timeout(timeout, exec.wait_finished())
+            .await
+            .is_ok()
+    }
+
     pub fn start_download(&self, id: &str) -> Result<()> {
         Self::start_job_internal(
             id,
@@ -2206,12 +2379,15 @@ impl DownloadManager {
             &self.torrent_manager,
             &self.active_tokens,
             &self.stop_tokens,
+            &self.active_executions,
+            &self.next_execution_gen,
             &self.max_active_jobs,
             &self.rate_limiter,
             &self.job_rate_limiters,
             &self.active_job_telemetry,
             &self.max_retries,
             &self.dynamic_segmentation,
+            false,
         )
     }
 
@@ -2226,19 +2402,22 @@ impl DownloadManager {
         torrent_manager: &Arc<tokio::sync::OnceCell<Arc<crate::torrent::TorrentSessionManager>>>,
         active_tokens: &Arc<Mutex<HashMap<String, CancellationToken>>>,
         stop_tokens: &Arc<Mutex<HashMap<String, CancellationToken>>>,
+        active_executions: &Arc<Mutex<HashMap<String, Arc<RunningExecution>>>>,
+        next_execution_gen: &Arc<AtomicU64>,
         max_active_jobs: &Arc<AtomicUsize>,
         rate_limiter: &Arc<BandwidthLimiter>,
         job_rate_limiters: &Arc<Mutex<HashMap<String, Arc<BandwidthLimiter>>>>,
         active_job_telemetry: &Arc<Mutex<HashMap<String, ActiveJobTelemetry>>>,
         max_retries: &Arc<AtomicUsize>,
         dynamic_segmentation: &Arc<std::sync::atomic::AtomicBool>,
+        reset_before_start: bool,
     ) -> Result<()> {
         let job = match db.get_job(id)? {
             Some(j) => j,
             None => return Err(EngineError::JobNotFound(id.to_string())),
         };
 
-        if job.state == JobState::Completed || job.state == JobState::Cancelled {
+        if !reset_before_start && (job.state == JobState::Completed || job.state == JobState::Cancelled) {
             return Ok(());
         }
 
@@ -2269,6 +2448,15 @@ impl DownloadManager {
         tokens.insert(id.to_string(), cancel_token.clone());
         drop(tokens);
 
+        let my_gen = next_execution_gen.fetch_add(1, Ordering::SeqCst);
+        let my_exec = Arc::new(RunningExecution::new(my_gen, cancel_token.clone()));
+        let prev_exec = {
+            let mut execs = active_executions.lock().unwrap();
+            let prev = execs.get(id).cloned();
+            execs.insert(id.to_string(), Arc::clone(&my_exec));
+            prev
+        };
+
         let stop_token = CancellationToken::new();
         stop_tokens
             .lock()
@@ -2284,7 +2472,22 @@ impl DownloadManager {
             JobState::Downloading
         };
 
+        let is_v2_before_start = Self::is_v2_task_in_db(db, id);
         db.update_job_state(id, initial_state, None)?;
+        if is_v2_before_start {
+            let _ = db.apply_task_v2_patch(
+                id,
+                &crate::db::TaskV2PersistencePatch {
+                    v2_stage: Some(if initial_state == JobState::Probing {
+                        crate::v2::TaskStage::Discovering
+                    } else {
+                        crate::v2::TaskStage::Downloading
+                    }),
+                    failure_info: Some(None),
+                    ..Default::default()
+                },
+            );
+        }
         event_bus.emit(DownloadEvent::StateChanged {
             id: id.to_string(),
             state: initial_state,
@@ -2300,6 +2503,8 @@ impl DownloadManager {
         let torrent_manager_c = torrent_manager.clone();
         let active_tokens_c = active_tokens.clone();
         let stop_tokens_c = stop_tokens.clone();
+        let active_executions_c = active_executions.clone();
+        let next_gen_c = next_execution_gen.clone();
         let max_jobs_c = max_active_jobs.clone();
         let limiter_c = rate_limiter.clone();
         let job_limiter_c = Self::job_limiter_for_id(id, db, job_rate_limiters);
@@ -2312,8 +2517,63 @@ impl DownloadManager {
         let retries_for_queued = max_retries.clone();
         let dynamic_for_queued = dynamic_segmentation.clone();
         let download_id = id.to_string();
+        let my_exec_c = Arc::clone(&my_exec);
+        let cancel_token_c = cancel_token.clone();
 
         tokio::spawn(async move {
+            struct DoneNotifyGuard(Arc<RunningExecution>);
+            impl Drop for DoneNotifyGuard {
+                fn drop(&mut self) {
+                    self.0.mark_done();
+                }
+            }
+            let _done_guard = DoneNotifyGuard(Arc::clone(&my_exec_c));
+
+            if let Some(prev) = prev_exec {
+                tokio::select! {
+                    _ = cancel_token_c.cancelled() => {
+                        let is_current = active_executions_c
+                            .lock()
+                            .unwrap()
+                            .get(&download_id)
+                            .map(|e| e.generation == my_gen)
+                            .unwrap_or(false);
+                        if is_current {
+                            active_tokens_c.lock().unwrap().remove(&download_id);
+                            stop_tokens_c.lock().unwrap().remove(&download_id);
+                            active_executions_c.lock().unwrap().remove(&download_id);
+                        }
+                        return;
+                    }
+                    _ = prev.wait_finished() => {}
+                }
+            }
+
+            if reset_before_start {
+                if let Ok(Some(cur)) = db_c.get_job(&download_id) {
+                    let _ = fs::remove_file(&cur.temp_path);
+                    let _ = fs::remove_file(&cur.target_path);
+                    crate::resolver::downloader::cleanup_partial_files(&cur.target_path);
+                    Self::cleanup_v2_staging_artifacts(&cur.temp_path, &download_id);
+                }
+                let _ = db_c.reset_job_for_restart(&download_id);
+                let _ = db_c.update_job_state(&download_id, initial_state, None);
+            } else if let Ok(Some(cur)) = db_c.get_job(&download_id) {
+                if cur.state == JobState::Completed || cur.state == JobState::Cancelled {
+                    let is_current = active_executions_c
+                        .lock()
+                        .unwrap()
+                        .get(&download_id)
+                        .map(|e| e.generation == my_gen)
+                        .unwrap_or(false);
+                    if is_current {
+                        active_tokens_c.lock().unwrap().remove(&download_id);
+                        stop_tokens_c.lock().unwrap().remove(&download_id);
+                        active_executions_c.lock().unwrap().remove(&download_id);
+                    }
+                    return;
+                }
+            }
             let is_v2_task = db_c
                 .with_conn(|conn| {
                     conn.query_row(
@@ -2383,47 +2643,119 @@ impl DownloadManager {
                 .await
             };
 
-            telemetry_c.lock().unwrap().remove(&download_id);
+            let is_current = active_executions_c
+                .lock()
+                .unwrap()
+                .get(&download_id)
+                .map(|e| e.generation == my_gen)
+                .unwrap_or(false);
 
-            let mut tokens = active_tokens_c.lock().unwrap();
-            tokens.remove(&download_id);
-            let active_count = tokens.len();
-            drop(tokens);
+            let active_count = if is_current {
+                telemetry_c.lock().unwrap().remove(&download_id);
 
-            let mut stops = stop_tokens_c.lock().unwrap();
-            stops.remove(&download_id);
-            drop(stops);
+                let mut tokens = active_tokens_c.lock().unwrap();
+                tokens.remove(&download_id);
+                let active_count = tokens.len();
+                drop(tokens);
 
-            match res {
-                Ok(_) => {
-                    tracing::info!("Download {} completed successfully", download_id);
+                let mut stops = stop_tokens_c.lock().unwrap();
+                stops.remove(&download_id);
+                drop(stops);
+
+                let mut execs = active_executions_c.lock().unwrap();
+                if execs.get(&download_id).map(|e| e.generation == my_gen).unwrap_or(false) {
+                    execs.remove(&download_id);
                 }
-                Err(EngineError::Cancelled) => {
-                    if let Ok(chunks) = db_c.get_chunks(&download_id) {
-                        let sum: u64 = chunks.iter().map(|c| c.written_bytes).sum();
-                        if sum > 0 {
-                            let _ = db_c.update_downloaded_bytes(&download_id, sum);
+                drop(execs);
+
+                let suppress_cp = my_exec_c.suppress_checkpoint.load(Ordering::SeqCst);
+                match res {
+                    Ok(_) => {
+                        tracing::info!("Download {} completed successfully", download_id);
+                    }
+                    Err(EngineError::Cancelled) => {
+                        if !suppress_cp {
+                            if let Ok(chunks) = db_c.get_chunks(&download_id) {
+                                if !chunks.is_empty() {
+                                    let sum: u64 = chunks.iter().map(|c| c.written_bytes).sum();
+                                    let _ = db_c.update_downloaded_bytes(&download_id, sum);
+                                }
+                            }
+                            let cur_job = db_c.get_job(&download_id).ok().flatten();
+                            let is_explicit_cancel = matches!(
+                                cur_job.as_ref().map(|j| j.state),
+                                Some(JobState::Cancelled)
+                            );
+                            if !is_explicit_cancel
+                                && !matches!(cur_job.as_ref().map(|j| j.state), Some(JobState::Paused))
+                            {
+                                let _ = db_c.update_job_state(&download_id, JobState::Paused, None);
+                                event_bus_c.emit(DownloadEvent::StateChanged {
+                                    id: download_id.clone(),
+                                    state: JobState::Paused,
+                                    error: None,
+                                });
+                            }
+                            if is_v2_task {
+                                let target_stage = if is_explicit_cancel {
+                                    crate::v2::TaskStage::Canceled
+                                } else {
+                                    crate::v2::TaskStage::Paused
+                                };
+                                let _ = db_c.apply_task_v2_patch(
+                                    &download_id,
+                                    &crate::db::TaskV2PersistencePatch {
+                                        v2_stage: Some(target_stage),
+                                        failure_info: Some(None),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                        }
+                        tracing::info!("Download {} was paused/cancelled", download_id);
+                    }
+                    Err(e) => {
+                        if !suppress_cp {
+                            if let Ok(chunks) = db_c.get_chunks(&download_id) {
+                                if !chunks.is_empty() {
+                                    let sum: u64 = chunks.iter().map(|c| c.written_bytes).sum();
+                                    let _ = db_c.update_downloaded_bytes(&download_id, sum);
+                                }
+                            }
+                            let err_str = e.to_string();
+                            tracing::error!("Download {} failed: {}", download_id, err_str);
+                            let _ = db_c.update_job_state(
+                                &download_id,
+                                JobState::Failed,
+                                Some(&err_str),
+                            );
+                            if is_v2_task {
+                                let fail_info = crate::v2::FailureInfo::new(
+                                    crate::v2::FailureCategory::HttpResponseFailure,
+                                    err_str.clone(),
+                                    Some(crate::v2::TaskStage::Downloading),
+                                );
+                                let _ = db_c.apply_task_v2_patch(
+                                    &download_id,
+                                    &crate::db::TaskV2PersistencePatch {
+                                        v2_stage: Some(crate::v2::TaskStage::Failed),
+                                        failure_info: Some(Some(fail_info)),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                            event_bus_c.emit(DownloadEvent::StateChanged {
+                                id: download_id,
+                                state: JobState::Failed,
+                                error: Some(err_str),
+                            });
                         }
                     }
-                    tracing::info!("Download {} was paused/cancelled", download_id);
                 }
-                Err(e) => {
-                    if let Ok(chunks) = db_c.get_chunks(&download_id) {
-                        let sum: u64 = chunks.iter().map(|c| c.written_bytes).sum();
-                        if sum > 0 {
-                            let _ = db_c.update_downloaded_bytes(&download_id, sum);
-                        }
-                    }
-                    tracing::error!("Download {} failed: {}", download_id, e);
-                    let _ =
-                        db_c.update_job_state(&download_id, JobState::Failed, Some(&e.to_string()));
-                    event_bus_c.emit(DownloadEvent::StateChanged {
-                        id: download_id,
-                        state: JobState::Failed,
-                        error: Some(e.to_string()),
-                    });
-                }
-            }
+                active_count
+            } else {
+                active_tokens_c.lock().unwrap().len()
+            };
 
             // Real priority queue scheduling: automatically advance next queued jobs up to max_active_jobs!
             let max_jobs = max_jobs_c.load(Ordering::SeqCst);
@@ -2440,12 +2772,15 @@ impl DownloadManager {
                         &torrent_manager_c,
                         &active_tokens_c,
                         &stop_tokens_c,
+                        &active_executions_c,
+                        &next_gen_c,
                         &max_jobs_c,
                         &limiter_for_queued,
                         &job_limiters_for_queued,
                         &telemetry_for_queued,
                         &retries_for_queued,
                         &dynamic_for_queued,
+                        false,
                     );
                     let new_active = active_tokens_c.lock().unwrap().len();
                     if new_active <= current_active {
@@ -2486,9 +2821,27 @@ impl DownloadManager {
             // Live streams cannot be paused; pausing finalizes the recording
             return self.stop_recording(id);
         }
+        if job.state.is_terminal() {
+            return Ok(());
+        }
         if job.scheduled_at.is_some() {
             let _ = self.db.update_job_scheduled_at(id, None);
             self.notify_scheduler();
+        }
+
+        // Persist Paused state cleanly BEFORE cancelling worker tokens so draining tasks
+        // never observe an ambiguous intermediate state. Only patch V2 metadata for V2 rows
+        // so legacy CLI/torrent/v1 rows never acquire a v2_stage without a TaskPlan.
+        self.db.update_job_state(id, JobState::Paused, None)?;
+        if Self::is_v2_task_in_db(&self.db, id) {
+            let _ = self.db.apply_task_v2_patch(
+                id,
+                &crate::db::TaskV2PersistencePatch {
+                    v2_stage: Some(crate::v2::TaskStage::Paused),
+                    failure_info: Some(None),
+                    ..Default::default()
+                },
+            );
         }
 
         let mut tokens = self.active_tokens.lock().unwrap();
@@ -2496,7 +2849,10 @@ impl DownloadManager {
             token.cancel();
         }
         drop(tokens);
-        self.db.update_job_state(id, JobState::Paused, None)?;
+        if let Some(exec) = self.active_executions.lock().unwrap().get(id).cloned() {
+            exec.cancel_token.cancel();
+        }
+
         self.event_bus.emit(DownloadEvent::StateChanged {
             id: id.to_string(),
             state: JobState::Paused,
@@ -2511,18 +2867,36 @@ impl DownloadManager {
     }
 
     pub fn cancel_download(&self, id: &str) -> Result<()> {
-        let _job = match self.db.get_job(id)? {
+        let job = match self.db.get_job(id)? {
             Some(j) => j,
             None => return Err(EngineError::JobNotFound(id.to_string())),
         };
+        if job.state.is_terminal() {
+            return Ok(());
+        }
+        let _ = self.db.update_job_scheduled_at(id, None);
+        self.notify_scheduler();
+        self.db.update_job_state(id, JobState::Cancelled, None)?;
+        if Self::is_v2_task_in_db(&self.db, id) {
+            let _ = self.db.apply_task_v2_patch(
+                id,
+                &crate::db::TaskV2PersistencePatch {
+                    v2_stage: Some(crate::v2::TaskStage::Canceled),
+                    failure_info: Some(None),
+                    ..Default::default()
+                },
+            );
+        }
+
         let mut tokens = self.active_tokens.lock().unwrap();
         if let Some(token) = tokens.remove(id) {
             token.cancel();
         }
         drop(tokens);
-        let _ = self.db.update_job_scheduled_at(id, None);
-        self.notify_scheduler();
-        self.db.update_job_state(id, JobState::Cancelled, None)?;
+        if let Some(exec) = self.active_executions.lock().unwrap().get(id).cloned() {
+            exec.cancel_token.cancel();
+        }
+
         self.event_bus.emit(DownloadEvent::StateChanged {
             id: id.to_string(),
             state: JobState::Cancelled,
@@ -2533,6 +2907,9 @@ impl DownloadManager {
     }
 
     pub fn retry_download(&self, id: &str) -> Result<()> {
+        if let Some(exec) = self.active_executions.lock().unwrap().get(id).cloned() {
+            exec.suppress_checkpoint.store(true, Ordering::SeqCst);
+        }
         self.pause_download(id)?;
 
         let job = match self.db.get_job(id)? {
@@ -2540,22 +2917,36 @@ impl DownloadManager {
             None => return Err(EngineError::JobNotFound(id.to_string())),
         };
 
-        // Reset chunks, temp file and partial downloads
-        let _ = fs::remove_file(&job.temp_path);
-        let _ = fs::remove_file(&job.target_path);
-        crate::resolver::downloader::cleanup_partial_files(&job.target_path);
-        self.db.reset_job_for_restart(id)?;
+        let has_prev = self.active_executions.lock().unwrap().contains_key(id);
+        if !has_prev {
+            // Safe to wipe immediately when no worker holds file handles
+            let _ = fs::remove_file(&job.temp_path);
+            let _ = fs::remove_file(&job.target_path);
+            crate::resolver::downloader::cleanup_partial_files(&job.target_path);
+            Self::cleanup_v2_staging_artifacts(&job.temp_path, id);
+            self.db.reset_job_for_restart(id)?;
+        }
 
-        let con = self.max_connections_per_download();
-        let chunks = crate::engine::planner::plan_chunks_with_concurrency(
-            &job.id,
-            job.total_bytes,
-            job.is_resumable,
-            con,
-        );
-        self.db.save_chunks(&chunks)?;
-
-        self.start_download(id)
+        Self::start_job_internal(
+            id,
+            &self.db,
+            &self.event_bus,
+            &self.client,
+            &self.governor,
+            &self.adaptive_scheduler,
+            &self.torrent_manager,
+            &self.active_tokens,
+            &self.stop_tokens,
+            &self.active_executions,
+            &self.next_execution_gen,
+            &self.max_active_jobs,
+            &self.rate_limiter,
+            &self.job_rate_limiters,
+            &self.active_job_telemetry,
+            &self.max_retries,
+            &self.dynamic_segmentation,
+            has_prev,
+        )
     }
 
     pub fn list_downloads(&self) -> Result<Vec<DownloadJob>> {
@@ -2575,6 +2966,9 @@ impl DownloadManager {
     }
 
     pub fn delete_download(&self, id: &str, delete_files: bool) -> Result<()> {
+        if let Some(exec) = self.active_executions.lock().unwrap().get(id).cloned() {
+            exec.suppress_checkpoint.store(true, Ordering::SeqCst);
+        }
         let _ = self.cancel_download(id);
 
         if let Ok(Some(job)) = self.db.get_job(id) {
@@ -2582,6 +2976,7 @@ impl DownloadManager {
                 let _ = fs::remove_file(&job.temp_path);
                 let _ = fs::remove_file(&job.target_path);
                 crate::resolver::downloader::cleanup_partial_files(&job.target_path);
+                Self::cleanup_v2_staging_artifacts(&job.temp_path, id);
             }
             // Remove cached thumbnail if present
             let cache_file = crate::engine::get_thumbnail_cache_dir().join(format!("{}.jpg", id));
@@ -2601,6 +2996,74 @@ impl DownloadManager {
         Ok(())
     }
 
+    fn is_v2_task_in_db(db: &Database, id: &str) -> bool {
+        db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT (v2_stage IS NOT NULL OR task_plan_json IS NOT NULL) FROM downloads WHERE id = ?1",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+    }
+
+    fn cleanup_v2_staging_artifacts(staging_dir: impl AsRef<Path>, download_id: &str) {
+        let staging_dir = staging_dir.as_ref();
+        for suffix in [
+            "hls.ts",
+            "hls.cp.json",
+            "hls.cp.tmp",
+            "dash.v.mp4",
+            "dash.v.cp.json",
+            "dash.v.cp.tmp",
+            "dash.a.mp4",
+            "dash.a.cp.json",
+            "dash.a.cp.tmp",
+            "audio.raw.part",
+            "audio.raw.cp.json",
+            "audio.raw.cp.tmp",
+            "video.raw.part",
+            "video.raw.cp.json",
+            "video.raw.cp.tmp",
+        ] {
+            let p = staging_dir.join(format!("{}.{}", download_id, suffix));
+            let _ = fs::remove_file(&p);
+        }
+    }
+
+    fn emit_v2_transfer_progress(
+        aggregator: &std::sync::Mutex<crate::v2::progress::ProgressAggregator>,
+        event_bus: &EventBus,
+        download_id: &str,
+        downloaded: u64,
+        total: Option<u64>,
+        segmented: Option<(usize, usize)>,
+    ) {
+        let (v2_evt, legacy_prog) = {
+            let mut agg = aggregator.lock().unwrap();
+            agg.update_transfer_bytes(downloaded, std::time::Instant::now());
+            if let Some((completed, seg_total)) = segmented {
+                agg.update_segmented_units(completed as u32, Some(seg_total as u32));
+            }
+            let v2_evt = agg.generate_event();
+            let legacy_prog = crate::types::DownloadProgress {
+                id: download_id.to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+                speed_bps: v2_evt.smoothed_bps,
+                eta_seconds: v2_evt.eta_seconds,
+                state: JobState::Downloading,
+                error_message: None,
+            };
+            (v2_evt, legacy_prog)
+        };
+        event_bus.emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
+        event_bus.emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
+    }
+
     async fn run_v2_task(
         client: Client,
         db: Database,
@@ -2614,6 +3077,9 @@ impl DownloadManager {
             download_id.clone(),
             current_run,
         ));
+        session
+            .transition_to(crate::v2::TaskStage::Downloading)
+            .await;
 
         let session_token = session.current_cancel_token().await;
         let parent_cancel = cancel_token.clone();
@@ -2651,42 +3117,39 @@ impl DownloadManager {
                 ));
                 let agg_for_cb = std::sync::Arc::clone(&aggregator);
 
-                let _ = coordinator
+                let published_dest = coordinator
                     .execute_direct_transfer(
                         &session,
                         &url,
                         part_path,
-                        target_path,
+                        target_path.clone(),
                         expected_bytes,
                         max_connections,
                         collision_policy,
                         move |downloaded, total| {
-                            let (v2_evt, legacy_prog) = {
-                                let mut agg = agg_for_cb.lock().unwrap();
-                                agg.update_transfer_bytes(downloaded, std::time::Instant::now());
-                                let v2_evt = agg.generate_event();
-                                let legacy_prog = crate::types::DownloadProgress {
-                                    id: id_for_prog.clone(),
-                                    downloaded_bytes: downloaded,
-                                    total_bytes: total,
-                                    speed_bps: v2_evt.smoothed_bps,
-                                    eta_seconds: v2_evt.eta_seconds,
-                                    state: JobState::Downloading,
-                                    error_message: None,
-                                };
-                                (v2_evt, legacy_prog)
-                            };
-                            event_bus_prog
-                                .emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
-                            event_bus_prog
-                                .emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
+                            Self::emit_v2_transfer_progress(
+                                &agg_for_cb,
+                                &event_bus_prog,
+                                &id_for_prog,
+                                downloaded,
+                                total,
+                                None,
+                            );
                         },
                     )
                     .await
-                    .map_err(|e| EngineError::Other(e.to_string()))?;
+                    .map_err(EngineError::from)?;
 
-                if cancel_token.is_cancelled() {
-                    return Err(EngineError::Other("Transfer cancelled".to_string()));
+                if published_dest != target_path {
+                    let fname = published_dest
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "download".to_string());
+                    let _ = db.update_job_location(
+                        &download_id,
+                        &fname,
+                        &published_dest.to_string_lossy(),
+                    );
                 }
 
                 {
@@ -2702,6 +3165,7 @@ impl DownloadManager {
                     &download_id,
                     &crate::db::TaskV2PersistencePatch {
                         v2_stage: Some(crate::v2::TaskStage::Completed),
+                        failure_info: Some(None),
                         ..Default::default()
                     },
                 );
@@ -2744,7 +3208,6 @@ impl DownloadManager {
                 );
 
                 let spec = if plan.source_kind() == crate::v2::SourceKind::Hls {
-                    // Supported HLS VOD transfer
                     let hls_coord = crate::v2::transfer::hls::HlsTransferCoordinator::new(
                         client.clone(),
                         security_policy,
@@ -2753,55 +3216,47 @@ impl DownloadManager {
                     let (base_playlist_url, segments, _is_vod) = hls_coord
                         .resolve_vod_segments(&plan.source().canonical_url, None)
                         .await
-                        .map_err(|e| EngineError::Other(e.to_string()))?;
+                        .map_err(EngineError::from)?;
+
+                    if cancel_token.is_cancelled() {
+                        return Err(EngineError::Cancelled);
+                    }
 
                     let hls_staging_file = staging_dir.join(format!("{}.hls.ts", download_id));
-                    let hls_checkpoint = std::sync::Arc::new(tokio::sync::Mutex::new(
-                        crate::v2::transfer::hls::HlsCheckpoint::default(),
-                    ));
+                    let hls_cp_path = staging_dir.join(format!("{}.hls.cp.json", download_id));
+                    let initial_cp = crate::v2::transfer::hls::HlsCheckpoint::load_and_reconcile(
+                        &hls_cp_path,
+                        &hls_staging_file,
+                    );
+                    let hls_checkpoint =
+                        std::sync::Arc::new(tokio::sync::Mutex::new(initial_cp));
                     let id_prog = download_id.clone();
                     let bus_prog = event_bus.clone();
                     let agg_hls = std::sync::Arc::clone(&aggregator);
+                    let db_hls = db.clone();
 
                     let _ = hls_coord
-                        .download_segments(
+                        .download_segments_with_checkpoint(
                             &base_playlist_url,
                             &segments,
                             &hls_staging_file,
                             &hls_checkpoint,
+                            Some(&hls_cp_path),
                             &cancel_token,
                             move |downloaded, completed, total| {
-                                let (v2_evt, legacy_prog) = {
-                                    let mut agg = agg_hls.lock().unwrap();
-                                    agg.update_transfer_bytes(
-                                        downloaded,
-                                        std::time::Instant::now(),
-                                    );
-                                    agg.update_segmented_units(
-                                        completed as u32,
-                                        Some(total as u32),
-                                    );
-                                    let v2_evt = agg.generate_event();
-                                    let legacy_prog = crate::types::DownloadProgress {
-                                        id: id_prog.clone(),
-                                        downloaded_bytes: downloaded,
-                                        total_bytes: Some(downloaded),
-                                        speed_bps: v2_evt.smoothed_bps,
-                                        eta_seconds: v2_evt.eta_seconds,
-                                        state: JobState::Downloading,
-                                        error_message: None,
-                                    };
-                                    (v2_evt, legacy_prog)
-                                };
-                                bus_prog
-                                    .emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
-                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
-                                    legacy_prog,
-                                ));
+                                let _ = db_hls.update_downloaded_bytes(&id_prog, downloaded);
+                                Self::emit_v2_transfer_progress(
+                                    &agg_hls,
+                                    &bus_prog,
+                                    &id_prog,
+                                    downloaded,
+                                    Some(downloaded),
+                                    Some((completed, total)),
+                                );
                             },
                         )
                         .await
-                        .map_err(|e| EngineError::Other(e.to_string()))?;
+                        .map_err(EngineError::from)?;
 
                     if plan.output_profile() == crate::v2::OutputProfile::AudioExtract {
                         crate::v2::processing::ProcessingJobSpec::AudioExtract {
@@ -2844,7 +3299,6 @@ impl DownloadManager {
                         }
                     }
                 } else if plan.source_kind() == crate::v2::SourceKind::Dash {
-                    // Supported DASH Static transfer
                     let dash_coord = crate::v2::transfer::dash::DashTransferCoordinator::new(
                         client.clone(),
                         security_policy,
@@ -2853,7 +3307,11 @@ impl DownloadManager {
                     let manifest = dash_coord
                         .resolve_static_mpd(&plan.source().canonical_url)
                         .await
-                        .map_err(|e| EngineError::Other(e.to_string()))?;
+                        .map_err(EngineError::from)?;
+
+                    if cancel_token.is_cancelled() {
+                        return Err(EngineError::Cancelled);
+                    }
 
                     let v_rep_id = plan
                         .format_selection()
@@ -2864,54 +3322,42 @@ impl DownloadManager {
                         &plan.source().canonical_url,
                         &manifest,
                         v_rep_id,
-                    ).map_err(|e| EngineError::Other(e.to_string()))?;
+                    ).map_err(EngineError::from)?;
 
                     let v_staging_file = staging_dir.join(format!("{}.dash.v.mp4", download_id));
+                    let v_cp_path = staging_dir.join(format!("{}.dash.v.cp.json", download_id));
                     let v_cp = std::sync::Arc::new(tokio::sync::Mutex::new(
-                        crate::v2::transfer::dash::DashTrackCheckpoint::default(),
+                        crate::v2::transfer::dash::DashTrackCheckpoint::load_and_reconcile(
+                            &v_cp_path,
+                            &v_staging_file,
+                        ),
                     ));
                     let id_prog = download_id.clone();
                     let bus_prog = event_bus.clone();
                     let agg_dash = std::sync::Arc::clone(&aggregator);
+                    let db_v = db.clone();
 
-                    let _ = dash_coord
-                        .download_track(
+                    let v_bytes = dash_coord
+                        .download_track_with_checkpoint(
                             &v_segs,
                             &v_staging_file,
                             &v_cp,
+                            Some(&v_cp_path),
                             &cancel_token,
                             move |downloaded, completed, total| {
-                                let (v2_evt, legacy_prog) = {
-                                    let mut agg = agg_dash.lock().unwrap();
-                                    agg.update_transfer_bytes(
-                                        downloaded,
-                                        std::time::Instant::now(),
-                                    );
-                                    agg.update_segmented_units(
-                                        completed as u32,
-                                        Some(total as u32),
-                                    );
-                                    let v2_evt = agg.generate_event();
-                                    let legacy_prog = crate::types::DownloadProgress {
-                                        id: id_prog.clone(),
-                                        downloaded_bytes: downloaded,
-                                        total_bytes: Some(downloaded),
-                                        speed_bps: v2_evt.smoothed_bps,
-                                        eta_seconds: v2_evt.eta_seconds,
-                                        state: JobState::Downloading,
-                                        error_message: None,
-                                    };
-                                    (v2_evt, legacy_prog)
-                                };
-                                bus_prog
-                                    .emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
-                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
-                                    legacy_prog,
-                                ));
+                                let _ = db_v.update_downloaded_bytes(&id_prog, downloaded);
+                                Self::emit_v2_transfer_progress(
+                                    &agg_dash,
+                                    &bus_prog,
+                                    &id_prog,
+                                    downloaded,
+                                    Some(downloaded),
+                                    Some((completed, total)),
+                                );
                             },
                         )
                         .await
-                        .map_err(|e| EngineError::Other(e.to_string()))?;
+                        .map_err(EngineError::from)?;
 
                     let audio_staging_file = if let Some(ref a_rep_id) =
                         plan.format_selection().audio_format_id
@@ -2920,15 +3366,30 @@ impl DownloadManager {
                             &plan.source().canonical_url,
                             &manifest,
                             a_rep_id,
-                        ).map_err(|e| EngineError::Other(e.to_string()))?;
+                        ).map_err(EngineError::from)?;
                         let a_file = staging_dir.join(format!("{}.dash.a.mp4", download_id));
+                        let a_cp_path = staging_dir.join(format!("{}.dash.a.cp.json", download_id));
                         let a_cp = std::sync::Arc::new(tokio::sync::Mutex::new(
-                            crate::v2::transfer::dash::DashTrackCheckpoint::default(),
+                            crate::v2::transfer::dash::DashTrackCheckpoint::load_and_reconcile(
+                                &a_cp_path,
+                                &a_file,
+                            ),
                         ));
+                        let db_a = db.clone();
+                        let id_a = download_id.clone();
                         let _ = dash_coord
-                            .download_track(&a_segs, &a_file, &a_cp, &cancel_token, |_d, _c, _t| {})
+                            .download_track_with_checkpoint(
+                                &a_segs,
+                                &a_file,
+                                &a_cp,
+                                Some(&a_cp_path),
+                                &cancel_token,
+                                move |a_d, _c, _t| {
+                                    let _ = db_a.update_downloaded_bytes(&id_a, v_bytes + a_d);
+                                },
+                            )
                             .await
-                            .map_err(|e| EngineError::Other(e.to_string()))?;
+                            .map_err(EngineError::from)?;
                         Some(a_file)
                     } else {
                         None
@@ -2952,47 +3413,38 @@ impl DownloadManager {
                         .as_deref()
                         .unwrap_or(&plan.source().canonical_url);
                     let raw_part = staging_dir.join(format!("{}.audio.raw.part", download_id));
+                    let raw_cp = staging_dir.join(format!("{}.audio.raw.cp.json", download_id));
                     let id_prog = download_id.clone();
                     let bus_prog = event_bus.clone();
                     let agg_audio = std::sync::Arc::clone(&aggregator);
+                    let last_dl = std::sync::Arc::new(AtomicU64::new(0));
+                    let last_dl_cb = std::sync::Arc::clone(&last_dl);
 
-                    let downloaded_src = coordinator
-                        .execute_direct_transfer(
+                    let audio_res = coordinator
+                        .execute_direct_transfer_with_sidecar(
                             &session,
                             audio_url,
                             raw_part.clone(),
                             raw_part.clone(),
+                            raw_cp,
                             expected_bytes,
                             max_conns,
                             crate::v2::capabilities::CollisionPolicy::Overwrite,
                             move |downloaded, total| {
-                                let (v2_evt, legacy_prog) = {
-                                    let mut agg = agg_audio.lock().unwrap();
-                                    agg.update_transfer_bytes(
-                                        downloaded,
-                                        std::time::Instant::now(),
-                                    );
-                                    let v2_evt = agg.generate_event();
-                                    let legacy_prog = crate::types::DownloadProgress {
-                                        id: id_prog.clone(),
-                                        downloaded_bytes: downloaded,
-                                        total_bytes: total,
-                                        speed_bps: v2_evt.smoothed_bps,
-                                        eta_seconds: v2_evt.eta_seconds,
-                                        state: JobState::Downloading,
-                                        error_message: None,
-                                    };
-                                    (v2_evt, legacy_prog)
-                                };
-                                bus_prog
-                                    .emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
-                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
-                                    legacy_prog,
-                                ));
+                                last_dl_cb.store(downloaded, Ordering::SeqCst);
+                                Self::emit_v2_transfer_progress(
+                                    &agg_audio,
+                                    &bus_prog,
+                                    &id_prog,
+                                    downloaded,
+                                    total,
+                                    None,
+                                );
                             },
                         )
-                        .await
-                        .map_err(|e| EngineError::Other(e.to_string()))?;
+                        .await;
+                    let _ = db.update_downloaded_bytes(&download_id, last_dl.load(Ordering::SeqCst));
+                    let downloaded_src = audio_res.map_err(EngineError::from)?;
 
                     crate::v2::processing::ProcessingJobSpec::AudioExtract {
                         input: downloaded_src,
@@ -3025,62 +3477,101 @@ impl DownloadManager {
                 } else if plan.format_selection().video_stream_url.is_some()
                     && plan.format_selection().audio_stream_url.is_some()
                 {
-                    // Dual-stream video + audio transfer orchestration
                     let v_url = plan.format_selection().video_stream_url.as_ref().unwrap();
                     let a_url = plan.format_selection().audio_stream_url.as_ref().unwrap();
 
                     let v_part = staging_dir.join(format!("{}.video.raw.part", download_id));
+                    let v_cp = staging_dir.join(format!("{}.video.raw.cp.json", download_id));
                     let a_part = staging_dir.join(format!("{}.audio.raw.part", download_id));
+                    let a_cp = staging_dir.join(format!("{}.audio.raw.cp.json", download_id));
 
-                    let id_prog = download_id.clone();
-                    let bus_prog = event_bus.clone();
-                    let agg_dual = std::sync::Arc::clone(&aggregator);
-                    let agg_v = std::sync::Arc::clone(&agg_dual);
-                    let id_v = id_prog.clone();
-                    let bus_v = bus_prog.clone();
+                    let v_bytes = std::sync::Arc::new(AtomicU64::new(0));
+                    let a_bytes = std::sync::Arc::new(AtomicU64::new(0));
+                    let v_total = std::sync::Arc::new(AtomicU64::new(0));
+                    let a_total = std::sync::Arc::new(AtomicU64::new(0));
 
-                    let v_fut = coordinator.execute_direct_transfer(
+                    let v_bytes_cb = std::sync::Arc::clone(&v_bytes);
+                    let a_bytes_for_v = std::sync::Arc::clone(&a_bytes);
+                    let v_total_cb = std::sync::Arc::clone(&v_total);
+                    let a_total_for_v = std::sync::Arc::clone(&a_total);
+                    let agg_v = std::sync::Arc::clone(&aggregator);
+                    let id_v = download_id.clone();
+                    let bus_v = event_bus.clone();
+
+                    let v_fut = coordinator.execute_direct_transfer_with_sidecar(
                         &session,
                         v_url,
                         v_part.clone(),
                         v_part.clone(),
+                        v_cp,
                         None,
                         max_conns,
                         crate::v2::capabilities::CollisionPolicy::Overwrite,
                         move |downloaded, total| {
-                            let (v2_evt, legacy_prog) = {
-                                let mut agg = agg_v.lock().unwrap();
-                                agg.update_transfer_bytes(downloaded, std::time::Instant::now());
-                                let v2_evt = agg.generate_event();
-                                let legacy_prog = crate::types::DownloadProgress {
-                                    id: id_v.clone(),
-                                    downloaded_bytes: downloaded,
-                                    total_bytes: total,
-                                    speed_bps: v2_evt.smoothed_bps,
-                                    eta_seconds: v2_evt.eta_seconds,
-                                    state: JobState::Downloading,
-                                    error_message: None,
-                                };
-                                (v2_evt, legacy_prog)
+                            v_bytes_cb.store(downloaded, Ordering::SeqCst);
+                            if let Some(t) = total {
+                                v_total_cb.store(t, Ordering::SeqCst);
+                            }
+                            let comb_dl = downloaded + a_bytes_for_v.load(Ordering::SeqCst);
+                            let comb_tot = {
+                                let sum = v_total_cb.load(Ordering::SeqCst)
+                                    + a_total_for_v.load(Ordering::SeqCst);
+                                if sum > 0 { Some(sum) } else { expected_bytes }
                             };
-                            bus_v.emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
-                            bus_v.emit(crate::engine::events::DownloadEvent::Progress(legacy_prog));
+                            Self::emit_v2_transfer_progress(
+                                &agg_v,
+                                &bus_v,
+                                &id_v,
+                                comb_dl,
+                                comb_tot,
+                                None,
+                            );
                         },
                     );
 
-                    let a_fut = coordinator.execute_direct_transfer(
+                    let v_bytes_for_a = std::sync::Arc::clone(&v_bytes);
+                    let a_bytes_cb = std::sync::Arc::clone(&a_bytes);
+                    let v_total_for_a = std::sync::Arc::clone(&v_total);
+                    let a_total_cb = std::sync::Arc::clone(&a_total);
+                    let agg_a = std::sync::Arc::clone(&aggregator);
+                    let id_a = download_id.clone();
+                    let bus_a = event_bus.clone();
+
+                    let a_fut = coordinator.execute_direct_transfer_with_sidecar(
                         &session,
                         a_url,
                         a_part.clone(),
                         a_part.clone(),
+                        a_cp,
                         None,
                         max_conns,
                         crate::v2::capabilities::CollisionPolicy::Overwrite,
-                        |_d, _t| {},
+                        move |downloaded, total| {
+                            a_bytes_cb.store(downloaded, Ordering::SeqCst);
+                            if let Some(t) = total {
+                                a_total_cb.store(t, Ordering::SeqCst);
+                            }
+                            let comb_dl = v_bytes_for_a.load(Ordering::SeqCst) + downloaded;
+                            let comb_tot = {
+                                let sum = v_total_for_a.load(Ordering::SeqCst)
+                                    + a_total_cb.load(Ordering::SeqCst);
+                                if sum > 0 { Some(sum) } else { expected_bytes }
+                            };
+                            Self::emit_v2_transfer_progress(
+                                &agg_a,
+                                &bus_a,
+                                &id_a,
+                                comb_dl,
+                                comb_tot,
+                                None,
+                            );
+                        },
                     );
 
-                    let (downloaded_v, downloaded_a) = tokio::try_join!(v_fut, a_fut)
-                        .map_err(|e| EngineError::Other(e.to_string()))?;
+                    let dual_res = tokio::try_join!(v_fut, a_fut);
+                    let combined = v_bytes.load(Ordering::SeqCst) + a_bytes.load(Ordering::SeqCst);
+                    let _ = db.update_downloaded_bytes(&download_id, combined);
+                    let (downloaded_v, downloaded_a) = dual_res.map_err(EngineError::from)?;
 
                     crate::v2::processing::ProcessingJobSpec::Remux {
                         video_input: downloaded_v,
@@ -3092,54 +3583,44 @@ impl DownloadManager {
                         expected_duration_secs: None,
                     }
                 } else {
-                    // Single progressive video stream
                     let v_url = plan
                         .format_selection()
                         .video_stream_url
                         .as_deref()
                         .unwrap_or(&plan.source().canonical_url);
                     let raw_part = staging_dir.join(format!("{}.video.raw.part", download_id));
+                    let raw_cp = staging_dir.join(format!("{}.video.raw.cp.json", download_id));
                     let id_prog = download_id.clone();
                     let bus_prog = event_bus.clone();
                     let agg_prog = std::sync::Arc::clone(&aggregator);
+                    let last_dl = std::sync::Arc::new(AtomicU64::new(0));
+                    let last_dl_cb = std::sync::Arc::clone(&last_dl);
 
-                    let downloaded_src = coordinator
-                        .execute_direct_transfer(
+                    let prog_res = coordinator
+                        .execute_direct_transfer_with_sidecar(
                             &session,
                             v_url,
                             raw_part.clone(),
                             raw_part.clone(),
+                            raw_cp,
                             expected_bytes,
                             max_conns,
                             crate::v2::capabilities::CollisionPolicy::Overwrite,
                             move |downloaded, total| {
-                                let (v2_evt, legacy_prog) = {
-                                    let mut agg = agg_prog.lock().unwrap();
-                                    agg.update_transfer_bytes(
-                                        downloaded,
-                                        std::time::Instant::now(),
-                                    );
-                                    let v2_evt = agg.generate_event();
-                                    let legacy_prog = crate::types::DownloadProgress {
-                                        id: id_prog.clone(),
-                                        downloaded_bytes: downloaded,
-                                        total_bytes: total,
-                                        speed_bps: v2_evt.smoothed_bps,
-                                        eta_seconds: v2_evt.eta_seconds,
-                                        state: JobState::Downloading,
-                                        error_message: None,
-                                    };
-                                    (v2_evt, legacy_prog)
-                                };
-                                bus_prog
-                                    .emit(crate::engine::events::DownloadEvent::V2Progress(v2_evt));
-                                bus_prog.emit(crate::engine::events::DownloadEvent::Progress(
-                                    legacy_prog,
-                                ));
+                                last_dl_cb.store(downloaded, Ordering::SeqCst);
+                                Self::emit_v2_transfer_progress(
+                                    &agg_prog,
+                                    &bus_prog,
+                                    &id_prog,
+                                    downloaded,
+                                    total,
+                                    None,
+                                );
                             },
                         )
-                        .await
-                        .map_err(|e| EngineError::Other(e.to_string()))?;
+                        .await;
+                    let _ = db.update_downloaded_bytes(&download_id, last_dl.load(Ordering::SeqCst));
+                    let downloaded_src = prog_res.map_err(EngineError::from)?;
 
                     crate::v2::processing::ProcessingJobSpec::Remux {
                         video_input: downloaded_src,
@@ -3153,6 +3634,17 @@ impl DownloadManager {
                     }
                 };
 
+                if cancel_token.is_cancelled() {
+                    return Err(EngineError::Cancelled);
+                }
+
+                let _ = db.apply_task_v2_patch(
+                    &download_id,
+                    &crate::db::TaskV2PersistencePatch {
+                        v2_stage: Some(crate::v2::TaskStage::Processing),
+                        ..Default::default()
+                    },
+                );
                 {
                     let mut agg = aggregator.lock().unwrap();
                     agg.update_processing(0.0, Some("Processing media"));
@@ -3164,7 +3656,7 @@ impl DownloadManager {
                 let agg_pipeline = std::sync::Arc::clone(&aggregator);
                 let bus_pipeline = event_bus.clone();
 
-                let _ = pipeline
+                let published_dest = pipeline
                     .execute(
                         &download_id,
                         spec,
@@ -3182,10 +3674,20 @@ impl DownloadManager {
                         },
                     )
                     .await
-                    .map_err(|e| EngineError::Other(e.to_string()))?;
+                    .map_err(EngineError::from)?;
 
-                if cancel_token.is_cancelled() {
-                    return Err(EngineError::Other("Transfer cancelled".to_string()));
+                Self::cleanup_v2_staging_artifacts(&staging_dir, &download_id);
+
+                if published_dest != dest_target {
+                    let fname = published_dest
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "download".to_string());
+                    let _ = db.update_job_location(
+                        &download_id,
+                        &fname,
+                        &published_dest.to_string_lossy(),
+                    );
                 }
 
                 {
@@ -3201,6 +3703,7 @@ impl DownloadManager {
                     &download_id,
                     &crate::db::TaskV2PersistencePatch {
                         v2_stage: Some(crate::v2::TaskStage::Completed),
+                        failure_info: Some(None),
                         ..Default::default()
                     },
                 );

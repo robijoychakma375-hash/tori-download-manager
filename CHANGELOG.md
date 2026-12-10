@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.0] — 2026-12-11
+
+### TORI Download System V2, Exclusive Red Neon UI & Clean-Windows Hardening
+
+#### Added & Improved
+- **Download System V2 Architecture:** Added structured URL classification, immutable TaskPlanner plans, bounded TransferEngine V2 workers, supervised FFmpeg/FFprobe muxing, and additive SQLite schema v3 migrations (`VACUUM INTO` snapshot safeguard).
+- **Exclusive Red Neon Dark Theme & Original Branding:** Replaced all multi-theme/light/legacy templates with TORI's unified Red Neon Dark interface, custom titlebar/sidebar/toast/about/settings experience, responsive External Tools layout, and original TORI logo assets.
+- **Clean-Windows Static MSVC CRT (`+crt-static`):** Built all Windows x64 release executables (`tori-download-manager.exe`, `tdm-native-host.exe`, `tdm-cli.exe`, `tdm-process-guard.exe`) with static MSVC CRT linkage (`0` `VCRUNTIME140.dll` runtime imports).
+- **Hardened Win32 Process Guard NSIS Lifecycle:** Replaced legacy NSIS kill helpers with `tdm-process-guard.exe` enforcing handle lifetime, file identity, user SID, PID creation time, and junction/reparse protections.
+
+#### Fixed
+- **Pause/Resume & Checkpoint Durability:** Fixed V2 worker cancellation mapping so user pauses persist verified completed chunks, remain in `Paused`, and resume accurately via HTTP Range.
+- **Upgraded %APPDATA% Database Startup:** Enabled safe automatic opening and idempotent v1.0.9 -> V2 migration for standard user `%APPDATA%\tori-download-manager\tdm_storage.sqlite` while preserving test/QA isolation guards.
+- **Clean-Install Default Download Directory:** Fixed first-launch hardcoded `C:\Users\User\Downloads` placeholder by resolving the Windows user's actual Downloads folder natively before persisting engine settings.
+
+---
+
 ## [1.0.2] — 2026-11-11
 
 ### Desktop & Companion Extension Version Alignment & Maintenance Release

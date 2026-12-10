@@ -602,7 +602,7 @@ describe('Gate 38.4 Add New Download V2 — Automated Test Matrix (UI-01 .. UI-3
     trigger.remove();
   });
 
-  it('UI-26, UI-27, UI-28, UI-29, UI-30: Dark & Light themes, responsive sizing, clean unmount, and legacy entry points', async () => {
+  it('UI-26, UI-27, UI-28, UI-29, UI-30: Single Red Neon Dark theme, responsive sizing, and clean unmount', async () => {
     const cancelSpy = vi.fn(async () => true);
     const client = createSyntheticV2IpcClient({
       scenario: 'detecting',
@@ -610,9 +610,7 @@ describe('Gate 38.4 Add New Download V2 — Automated Test Matrix (UI-01 .. UI-3
       tools: SYNTHETIC_TOOLS_VERIFIED,
     });
 
-    // Dark theme attribute
-    document.documentElement.dataset.theme = 'dark';
-    const { unmount: unmountDark } = render(
+    const { unmount: unmountDetecting } = render(
       <AddDownloadV2
         initialUrl="https://www.youtube.com/watch?v=aqz-KE-bpKQ"
         defaultDir="C:\\TORI-QA-Downloads"
@@ -622,13 +620,11 @@ describe('Gate 38.4 Add New Download V2 — Automated Test Matrix (UI-01 .. UI-3
       />
     );
     await screen.findByRole('button', { name: /Cancel Detection/i });
-    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.theme).toBeUndefined();
     // Unmounting mid-discovery cancels backend request cleanly (UI-29)
-    unmountDark();
+    unmountDetecting();
     expect(cancelSpy).toHaveBeenCalled();
 
-    // Light theme attribute + compact dialog class (UI-27, UI-28, UI-30)
-    document.documentElement.dataset.theme = 'light';
     const readyClient = createSyntheticV2IpcClient({ scenario: 'direct_file' });
     render(
       <AddDownloadV2
@@ -641,6 +637,5 @@ describe('Gate 38.4 Add New Download V2 — Automated Test Matrix (UI-01 .. UI-3
     );
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveClass('addv2-dialog');
-    expect(document.documentElement.dataset.theme).toBe('light');
   });
 });

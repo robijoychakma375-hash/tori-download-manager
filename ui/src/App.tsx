@@ -4,37 +4,53 @@ import { listen } from '@tauri-apps/api/event';
 import './App.css';
 import type {
   AppSettings,
-  CategoryCounts,
-  CategoryKey,
   DownloadEvent,
+  DownloadFilterKey,
   DownloadJob,
   DownloadProgress,
   ExternalToolNotificationEvent,
   PendingPlaylistRequest,
   SortDirection,
   SortField,
+  StatusFilterCounts,
 } from './types';
 import { TitleBar } from './components/TitleBar';
-import { MenuBar } from './components/MenuBar';
-import { ToolBar } from './components/ToolBar';
 import { SideBar } from './components/SideBar';
 import { DownloadTable } from './components/DownloadTable';
-import { StatusBar } from './components/StatusBar';
+import { FooterBar } from './components/FooterBar';
+import { SettingsPage, type SettingsSectionKey } from './components/SettingsPage';
+import { AboutModal } from './components/AboutModal';
+import { ToriIcon } from './components/Icons';
 import { AddDownloadV2 } from './components/AddDownloadV2';
 import { RescheduleModal } from './components/RescheduleModal';
 import { DownloadToast } from './components/DownloadToast';
-import { SettingsModal } from './components/SettingsModal';
 import { ContextMenu } from './components/ContextMenu';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { PlaylistModal } from './components/PlaylistModal';
 import { Gate38_4VisualQaHarness } from './qa/Gate38_4VisualQaHarness';
-import { typeOfJob } from './utils';
-import { checkForUpdate } from './updater';
+import { tauriDownloadV2Client } from './ipc/tauriClient';
+import {
+  inspectPlaylistUrl,
+  isInvalidDownloadDirFallback,
+  isLegacyPlaceholderDownloadDir,
+  isMediaPageUrl,
+  loadStoredSettingsSafe,
+  normalizeSettings,
+  resolveStartupSettings,
+} from './utils';
+import {
+  FALLBACK_APP_VERSION,
+  checkForUpdate,
+  downloadUpdate,
+  fetchAppVersion,
+  installUpdateSafe,
+  type UpdateStatus,
+} from './updater';
 import type { Update } from '@tauri-apps/plugin-updater';
 import type { TaskProgressEventV2, TaskSnapshotV2 } from './types/downloadV2';
 
 const DEFAULT_SETTINGS: AppSettings = {
-  dir: 'C:\\Users\\User\\Downloads',
+  dir: '',
   sort: true,
   con: 16,
   maxa: 4,
@@ -54,43 +70,29 @@ const DEFAULT_SETTINGS: AppSettings = {
   port: 7070,
   key: 'tori_live_api_key_v2',
   cap: true,
-  theme: 'system',
-  accent: 'indigo',
-  motion: false,
-  details: false,
+  showSpeedGraph: true,
+  compactRows: false,
+  lowResourceMode: false,
+  ultraFast: true,
   showDownloadPopup: 'always',
   alwaysOnTop: true,
   closeToTray: true,
 };
 
 function loadStoredSettings(): AppSettings {
-  try {
-    const raw = localStorage.getItem('tori_settings_v2');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_SETTINGS,
-        ...parsed,
-        alwaysOnTop: parsed.alwaysOnTop !== undefined ? parsed.alwaysOnTop : true,
-        closeToTray: parsed.closeToTray !== undefined ? parsed.closeToTray : true,
-      };
-    }
-  } catch (err) {
-    console.error('Failed to parse stored settings:', err);
-  }
-  return DEFAULT_SETTINGS;
+  return loadStoredSettingsSafe((key) => localStorage.getItem(key), DEFAULT_SETTINGS);
 }
 
 const DEMO_DOWNLOADS: DownloadJob[] = [
   {
     id: 'demo-1',
-    filename: 'Firefox 61.0.2.dmg',
-    url: 'https://download-installer.cdn.mozilla.net/pub/firefox/releases/61.0.2/mac/en-US/Firefox%2061.0.2.dmg',
+    filename: 'Nature_Video_4K.mp4',
+    url: 'https://download.example.com/files/Nature_Video_4K.mp4',
     resolved_url: null,
-    target_path: 'C:\\Users\\User\\Downloads\\Firefox 61.0.2.dmg',
-    temp_path: 'C:\\Users\\User\\Downloads\\Firefox 61.0.2.dmg.tdm-part',
-    total_bytes: 55283000,
-    downloaded_bytes: 48860000,
+    target_path: 'Downloads\\Nature_Video_4K.mp4',
+    temp_path: 'Downloads\\Nature_Video_4K.mp4.tdm-part',
+    total_bytes: 1_288_490_188,
+    downloaded_bytes: 886_046_720,
     state: 'downloading',
     job_type: 'http_file',
     etag: null,
@@ -99,124 +101,20 @@ const DEMO_DOWNLOADS: DownloadJob[] = [
     chunk_count: 11,
     priority: 'normal',
     error_message: null,
-    created_at: 'Today 10:42',
-    updated_at: 'Today 10:42',
-    speed_bps: 1850000,
-    eta_seconds: 3,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    speed_bps: 5_033_164,
+    eta_seconds: 80,
   },
   {
     id: 'demo-2',
-    filename: 'ubuntu-24.04-desktop-amd64.iso',
-    url: 'https://releases.ubuntu.com/24.04/ubuntu-24.04-desktop-amd64.iso',
+    filename: 'Project_Files.zip',
+    url: 'https://download.example.com/files/Project_Files.zip',
     resolved_url: null,
-    target_path: 'C:\\Users\\User\\Downloads\\ubuntu-24.04-desktop-amd64.iso',
-    temp_path: 'C:\\Users\\User\\Downloads\\ubuntu-24.04-desktop-amd64.iso.tdm-part',
-    total_bytes: 5900000000,
-    downloaded_bytes: 1829000000,
-    state: 'downloading',
-    job_type: 'http_file',
-    etag: null,
-    last_modified: null,
-    is_resumable: true,
-    chunk_count: 16,
-    priority: 'normal',
-    error_message: null,
-    created_at: 'Today 10:40',
-    updated_at: 'Today 10:40',
-    speed_bps: 4200000,
-    eta_seconds: 969,
-  },
-  {
-    id: 'demo-3',
-    filename: 'Big Buck Bunny 1080p.mp4',
-    url: 'https://cdn.example.com/files/Big Buck Bunny 1080p.mp4',
-    resolved_url: null,
-    target_path: 'C:\\Users\\User\\Downloads\\Big Buck Bunny 1080p.mp4',
-    temp_path: 'C:\\Users\\User\\Downloads\\Big Buck Bunny 1080p.mp4.tdm-part',
-    total_bytes: 420000000,
-    downloaded_bytes: 268800000,
-    state: 'downloading',
-    job_type: 'http_file',
-    etag: null,
-    last_modified: null,
-    is_resumable: true,
-    chunk_count: 11,
-    priority: 'normal',
-    error_message: null,
-    created_at: 'Today 10:31',
-    updated_at: 'Today 10:31',
-    speed_bps: 890000,
-    eta_seconds: 170,
-  },
-  {
-    id: 'demo-4',
-    filename: 'setup-vscode-x64.exe',
-    url: 'https://cdn.example.com/files/setup-vscode-x64.exe',
-    resolved_url: null,
-    target_path: 'C:\\Users\\User\\Downloads\\setup-vscode-x64.exe',
-    temp_path: 'C:\\Users\\User\\Downloads\\setup-vscode-x64.exe.tdm-part',
-    total_bytes: 96000000,
-    downloaded_bytes: 0,
-    state: 'queued',
-    job_type: 'http_file',
-    etag: null,
-    last_modified: null,
-    is_resumable: true,
-    chunk_count: 16,
-    priority: 'normal',
-    error_message: null,
-    created_at: 'Today 10:20',
-    updated_at: 'Today 10:20',
-  },
-  {
-    id: 'demo-5',
-    filename: 'photos-2026.zip',
-    url: 'https://cdn.example.com/files/photos-2026.zip',
-    resolved_url: null,
-    target_path: 'C:\\Users\\User\\Downloads\\photos-2026.zip',
-    temp_path: 'C:\\Users\\User\\Downloads\\photos-2026.zip.tdm-part',
-    total_bytes: 820000000,
-    downloaded_bytes: 336200000,
-    state: 'paused',
-    job_type: 'http_file',
-    etag: null,
-    last_modified: null,
-    is_resumable: true,
-    chunk_count: 16,
-    priority: 'normal',
-    error_message: null,
-    created_at: 'Yesterday',
-    updated_at: 'Yesterday',
-  },
-  {
-    id: 'demo-6',
-    filename: 'project-assets.zip',
-    url: 'https://cdn.example.com/files/project-assets.zip',
-    resolved_url: null,
-    target_path: 'C:\\Users\\User\\Downloads\\project-assets.zip',
-    temp_path: 'C:\\Users\\User\\Downloads\\project-assets.zip.tdm-part',
-    total_bytes: 820000000,
-    downloaded_bytes: 820000000,
-    state: 'completed',
-    job_type: 'http_file',
-    etag: null,
-    last_modified: null,
-    is_resumable: true,
-    chunk_count: 16,
-    priority: 'normal',
-    error_message: null,
-    created_at: 'Yesterday',
-    updated_at: 'Yesterday',
-  },
-  {
-    id: 'demo-7',
-    filename: 'lecture-recording.mp3',
-    url: 'https://cdn.example.com/files/lecture-recording.mp3',
-    resolved_url: null,
-    target_path: 'C:\\Users\\User\\Downloads\\lecture-recording.mp3',
-    temp_path: 'C:\\Users\\User\\Downloads\\lecture-recording.mp3.tdm-part',
-    total_bytes: 48000000,
-    downloaded_bytes: 48000000,
+    target_path: 'Downloads\\Project_Files.zip',
+    temp_path: 'Downloads\\Project_Files.zip.tdm-part',
+    total_bytes: 1_395_864_371,
+    downloaded_bytes: 1_395_864_371,
     state: 'completed',
     job_type: 'http_file',
     etag: null,
@@ -225,36 +123,42 @@ const DEMO_DOWNLOADS: DownloadJob[] = [
     chunk_count: 8,
     priority: 'normal',
     error_message: null,
-    created_at: 'Mon 09:12',
-    updated_at: 'Mon 09:12',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    speed_bps: 0,
+    eta_seconds: null,
   },
   {
-    id: 'demo-8',
-    filename: 'annual-report.pdf',
-    url: 'https://cdn.example.com/files/annual-report.pdf',
+    id: 'demo-3',
+    filename: 'Study_Material.pdf',
+    url: 'https://download.example.com/files/Study_Material.pdf',
     resolved_url: null,
-    target_path: 'C:\\Users\\User\\Downloads\\annual-report.pdf',
-    temp_path: 'C:\\Users\\User\\Downloads\\annual-report.pdf.tdm-part',
-    total_bytes: 12400000,
-    downloaded_bytes: 12400000,
-    state: 'completed',
+    target_path: 'Downloads\\Study_Material.pdf',
+    temp_path: 'Downloads\\Study_Material.pdf.tdm-part',
+    total_bytes: 268_435_456,
+    downloaded_bytes: 0,
+    state: 'failed',
     job_type: 'http_file',
     etag: null,
     last_modified: null,
     is_resumable: true,
-    chunk_count: 4,
+    chunk_count: 8,
     priority: 'normal',
-    error_message: null,
-    created_at: 'Mon 08:50',
-    updated_at: 'Mon 08:50',
+    error_message: 'Connection lost',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    speed_bps: 0,
+    eta_seconds: null,
   },
 ];
 
 function computeJobPercent(job: DownloadJob): number {
   if (job.state === 'completed') return 100;
-  const total = job.total_bytes || 0;
-  if (total <= 0) return 0;
-  return Math.min(100, Math.max(0, (job.downloaded_bytes / total) * 100));
+  if (job.overall_percent != null) return Math.min(99.9, Math.max(0, job.overall_percent));
+  if (job.total_bytes != null && job.total_bytes > 0) {
+    return Math.min(99.9, Math.max(0, ((job.downloaded_bytes || 0) / job.total_bytes) * 100));
+  }
+  return 0;
 }
 
 function parseJobDate(job: DownloadJob): number {
@@ -262,16 +166,34 @@ function parseJobDate(job: DownloadJob): number {
   return Number.isNaN(ts) ? 0 : ts;
 }
 
+function matchesStatusFilter(job: DownloadJob, filter: DownloadFilterKey): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'run':
+      return job.state === 'downloading' || job.state === 'probing' || job.state === 'verifying';
+    case 'done':
+      return job.state === 'completed';
+    case 'pause':
+      return (
+        job.state === 'paused' ||
+        job.state === 'queued' ||
+        job.state === 'scheduled' ||
+        job.state === 'pausing'
+      );
+    case 'fail':
+      return job.state === 'failed' || job.state === 'cancelled';
+  }
+}
+
 export function App() {
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const windowMode = urlParams.get('window');
   const windowJobId = urlParams.get('id');
 
-  // Strictly DEV-only privacy-safe visual QA harness (tree-shaken from production builds)
   const qaScene = import.meta.env.DEV ? urlParams.get('qa_scene') : null;
   if (qaScene) {
-    const qaTheme = urlParams.get('theme') === 'light' ? 'light' : 'dark';
-    return <Gate38_4VisualQaHarness scene={qaScene} theme={qaTheme} />;
+    return <Gate38_4VisualQaHarness scene={qaScene} />;
   }
 
   if (windowMode === 'toast' || windowMode === 'progress') {
@@ -293,47 +215,57 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFlushTimeRef = useRef<number>(0);
   const lastUnknownReloadRef = useRef<number>(0);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [activeView, setActiveView] = useState<'main' | 'settings'>(() =>
+    urlParams.get('modal') === 'settings' ? 'settings' : 'main'
+  );
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionKey>('engine');
+  const [isAboutOpen, setIsAboutOpen] = useState(
+    () => urlParams.get('modal') === 'about'
+  );
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
     if (!isDemoMode) return new Set();
-    return urlParams.get('sel') === 'multi'
-      ? new Set(DEMO_DOWNLOADS.slice(0, 3).map((d) => d.id))
-      : new Set(DEMO_DOWNLOADS.length > 0 ? [DEMO_DOWNLOADS[0].id] : []);
+    return new Set(DEMO_DOWNLOADS.length > 0 ? [DEMO_DOWNLOADS[0].id] : []);
   });
   const [lastFocusedId, setLastFocusedId] = useState<string | null>(null);
-  const [currentCategory, setCurrentCategory] = useState<CategoryKey>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [currentFilter, setCurrentFilter] = useState<DownloadFilterKey>('all');
   const [sortField, setSortField] = useState<SortField | null>(null);
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
 
-  const [settings, setSettings] = useState<AppSettings>(() => {
-    const s = loadStoredSettings();
-    const urlAccent = urlParams.get('accent');
-    if (urlAccent && ['indigo', 'ocean', 'emerald', 'rose'].includes(urlAccent)) {
-      s.accent = urlAccent as AppSettings['accent'];
-    }
-    const urlTheme = urlParams.get('theme');
-    if (urlTheme && ['light', 'dark', 'system'].includes(urlTheme)) {
-      s.theme = urlTheme as AppSettings['theme'];
-    }
-    return s;
-  });
+  const [quickUrl, setQuickUrl] = useState('');
+  const [quickUrlBad, setQuickUrlBad] = useState(false);
+  const [quickSubmitting, setQuickSubmitting] = useState(false);
+
+  const [settings, setSettings] = useState<AppSettings>(() => loadStoredSettings());
+  const [defaultDirError, setDefaultDirError] = useState<string | null>(null);
   const settingsRef = useRef(settings);
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
 
-  const [isExtensionConnected, setIsExtensionConnected] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>(FALLBACK_APP_VERSION);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({
+    state: 'idle',
+    currentVersion: FALLBACK_APP_VERSION,
+    downloadedBytes: 0,
+    totalBytes: 0,
+  });
+  const [currentUpdate, setCurrentUpdate] = useState<Update | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
 
-  // Modals & popups
   const [isAddModalOpen, setIsAddModalOpen] = useState(() => {
     try {
-      return new URLSearchParams(window.location.search).get('modal') === 'add';
+      return urlParams.get('modal') === 'add';
     } catch {
       return false;
     }
   });
+  const [addModalInitialUrl, setAddModalInitialUrl] = useState<string | undefined>(
+    () => urlParams.get('url') || undefined
+  );
+
   const playlistNonceRef = useRef(1);
   const handledPlaylistRequestIdsRef = useRef<Set<string>>(new Set());
   const [playlistModalState, setPlaylistModalState] = useState<{
@@ -343,7 +275,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     nonce: number;
   } | null>(() => {
     try {
-      if (new URLSearchParams(window.location.search).get('modal') === 'playlist') {
+      if (urlParams.get('modal') === 'playlist') {
         return {
           url: 'https://www.youtube.com/playlist?list=PL6B3937A5D230E335',
           nonce: 1,
@@ -354,41 +286,11 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     }
     return null;
   });
-  const [settingsInitialTab, setSettingsInitialTab] = useState<
-    'appearance' | 'engine' | 'integration' | 'about'
-  >('engine');
-  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
-  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('modal') === 'settings';
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    if (settings.autoCheckUpdates !== false) {
-      const now = Date.now();
-      const lastCheck = settings.lastUpdateCheck || 0;
-      const remindUntil = settings.remindLaterUntil || 0;
-      const oneDayMs = 24 * 60 * 60 * 1000;
-
-      if (now - lastCheck > oneDayMs && now >= remindUntil) {
-        checkForUpdate()
-          .then((res) => {
-            if (res.available && res.update) {
-              setAvailableUpdate(res.update);
-            }
-          })
-          .catch(() => { });
-      }
-    }
-  }, [settings.autoCheckUpdates, settings.lastUpdateCheck, settings.remindLaterUntil]);
 
   const [deleteConfirmJobs, setDeleteConfirmJobs] = useState<DownloadJob[] | null>(() => {
     try {
-      if (new URLSearchParams(window.location.search).get('modal') === 'delete') {
-        return DEMO_DOWNLOADS.slice(0, 3);
+      if (urlParams.get('modal') === 'delete') {
+        return DEMO_DOWNLOADS.slice(0, 2);
       }
     } catch {
       // ignore
@@ -410,118 +312,204 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     }, 2400);
   }, []);
 
-  // Sync theme, accent & motion preference with document element
+  // Single dark theme root classes: low-resource glow toggle & compact rows
   useEffect(() => {
-    const applyTheme = () => {
-      const isDark =
-        settings.theme === 'dark' ||
-        (settings.theme === 'system' &&
-          window.matchMedia('(prefers-color-scheme: dark)').matches);
-      document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
-      document.documentElement.dataset.accent = settings.accent || 'indigo';
-      document.documentElement.dataset.reduceMotion = settings.motion ? 'true' : 'false';
-      document.documentElement.style.backgroundColor = isDark ? '#232326' : '#f5f5f8';
-    };
+    document.documentElement.classList.toggle('lite', Boolean(settings.lowResourceMode));
+    document.documentElement.classList.toggle('compact', Boolean(settings.compactRows));
+    document.documentElement.style.backgroundColor = '#0a0710';
+  }, [settings.lowResourceMode, settings.compactRows]);
 
-    applyTheme();
-    const mql = window.matchMedia('(prefers-color-scheme: dark)');
-    const listener = () => {
-      if (settings.theme === 'system') applyTheme();
-    };
-    mql.addEventListener('change', listener);
-    return () => mql.removeEventListener('change', listener);
-  }, [settings.theme, settings.accent, settings.motion]);
+  useEffect(() => {
+    fetchAppVersion().then((ver) => {
+      setAppVersion(ver);
+      setUpdateStatus((prev) => ({ ...prev, currentVersion: ver }));
+    });
+  }, []);
 
   const settingsWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const handleUpdateSettings = useCallback((newSettings: AppSettings) => {
-    settingsRef.current = newSettings;
-    setSettings(newSettings);
+  const handleUpdateSettings = useCallback((rawNext: AppSettings) => {
+    const cleanNext = normalizeSettings(rawNext as unknown as Record<string, unknown>, DEFAULT_SETTINGS);
+    settingsRef.current = cleanNext;
+    setSettings(cleanNext);
+    if (
+      !isInvalidDownloadDirFallback(cleanNext.dir) &&
+      !isLegacyPlaceholderDownloadDir(cleanNext.dir)
+    ) {
+      setDefaultDirError(null);
+    }
     try {
-      localStorage.setItem('tori_settings_v2', JSON.stringify(newSettings));
+      localStorage.setItem('tori_settings_v2', JSON.stringify(cleanNext));
     } catch (err) {
       console.error('Failed to store settings:', err);
     }
     settingsWriteQueueRef.current = settingsWriteQueueRef.current
-      .then(() => invoke<void>('update_engine_settings', { settings: newSettings }))
+      .then(() => invoke<void>('update_engine_settings', { settings: cleanNext }))
       .catch((err) => {
         console.error('Failed to push settings to Rust engine:', err);
       });
   }, []);
 
-  // Synchronize settings with Rust backend on startup (SQLite app_settings is authoritative)
+  // Deterministic startup settings sync, legacy placeholder cleanup & default directory resolution
   useEffect(() => {
+    let active = true;
     const syncSettings = async () => {
+      if (isDemoMode) return;
       try {
-        const migratedKey = 'tori_settings_v104_tray_migrated';
-        const hasMigrated = localStorage.getItem(migratedKey) === 'true';
-
-        const backendSettings = await invoke<AppSettings | null>('get_engine_settings');
-        if (backendSettings) {
-          setSettings((prev) => {
-            let closeToTrayVal =
-              typeof backendSettings.closeToTray === 'boolean'
-                ? backendSettings.closeToTray
-                : true;
-
-            if (!hasMigrated) {
-              closeToTrayVal = true;
-              localStorage.setItem(migratedKey, 'true');
-            }
-
-            const merged: AppSettings = {
-              ...prev,
-              ...backendSettings,
-              alwaysOnTop:
-                typeof backendSettings.alwaysOnTop === 'boolean'
-                  ? backendSettings.alwaysOnTop
-                  : prev.alwaysOnTop !== undefined
-                  ? prev.alwaysOnTop
-                  : true,
-              closeToTray: closeToTrayVal,
-            };
-            // Allow URL params to override theme/accent cleanly when capturing screenshots
-            const urlAccent = urlParams.get('accent');
-            if (urlAccent && ['indigo', 'ocean', 'emerald', 'rose'].includes(urlAccent)) {
-              merged.accent = urlAccent as AppSettings['accent'];
-            }
-            const urlTheme = urlParams.get('theme');
-            if (urlTheme && ['light', 'dark', 'system'].includes(urlTheme)) {
-              merged.theme = urlTheme as AppSettings['theme'];
-            }
+        const res = await resolveStartupSettings(DEFAULT_SETTINGS, settingsRef.current, {
+          getEngineSettings: () =>
+            invoke<Record<string, unknown> | null>('get_engine_settings'),
+          updateEngineSettings: (next) =>
+            invoke<void>('update_engine_settings', { settings: next }),
+          getDefaultDownloadDir: () => invoke<string>('get_default_download_dir'),
+          storageGet: (key) => {
             try {
-              localStorage.setItem('tori_settings_v2', JSON.stringify(merged));
+              return localStorage.getItem(key);
+            } catch {
+              return null;
+            }
+          },
+          storageSet: (key, value) => {
+            try {
+              localStorage.setItem(key, value);
             } catch {
               // ignore
             }
-            if (!hasMigrated && backendSettings.closeToTray !== true) {
-              invoke('update_engine_settings', { settings: merged }).catch(() => { });
-            }
-            return merged;
-          });
-        } else {
-          const initial: AppSettings = { ...settingsRef.current, closeToTray: true };
-          localStorage.setItem(migratedKey, 'true');
-          setSettings(initial);
-          try {
-            localStorage.setItem('tori_settings_v2', JSON.stringify(initial));
-          } catch {
-            // ignore
-          }
-          await invoke('update_engine_settings', { settings: initial });
+          },
+        });
+        if (!active) return;
+        settingsRef.current = res.settings;
+        setSettings(res.settings);
+        setDefaultDirError(res.dirResolutionError);
+        if (res.dirResolutionError) {
+          showToast('Could not resolve default Downloads folder — check Settings');
         }
       } catch (err) {
         console.error('Failed to sync engine settings:', err);
       }
     };
-    syncSettings();
-  }, [urlParams]);
+    void syncSettings();
+    return () => {
+      active = false;
+    };
+  }, [isDemoMode, showToast]);
 
-  // Keep knownIdsRef aligned for fast lookup during high-frequency progress events
+  // Unified App Updater logic
+  useEffect(() => {
+    if (isDemoMode || settings.autoCheckUpdates === false) return;
+    const now = Date.now();
+    const lastCheck = settings.lastUpdateCheck || 0;
+    const remindUntil = settings.remindLaterUntil || 0;
+    const oneDayMs = 24 * 60 * 60 * 1000;
+    if (now - lastCheck > oneDayMs && now >= remindUntil) {
+      checkForUpdate()
+        .then((res) => {
+          if (res.available && res.update) {
+            setCurrentUpdate(res.update);
+            setBannerDismissed(false);
+            setUpdateStatus((prev) => ({
+              ...prev,
+              state: 'available',
+              newVersion: res.update?.version,
+              releaseDate: res.update?.date,
+              releaseNotes: res.update?.body,
+            }));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [isDemoMode, settings.autoCheckUpdates, settings.lastUpdateCheck, settings.remindLaterUntil]);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    setUpdateStatus((prev) => ({ ...prev, state: 'checking', errorMessage: undefined }));
+    handleUpdateSettings({ ...settingsRef.current, lastUpdateCheck: Date.now() });
+
+    const res = await checkForUpdate();
+    if (res.error) {
+      setUpdateStatus((prev) => ({
+        ...prev,
+        state: 'error',
+        errorMessage: res.error,
+      }));
+      return;
+    }
+
+    if (res.available && res.update) {
+      setCurrentUpdate(res.update);
+      setBannerDismissed(false);
+      setUpdateStatus((prev) => ({
+        ...prev,
+        state: 'available',
+        newVersion: res.update?.version,
+        releaseDate: res.update?.date,
+        releaseNotes: res.update?.body,
+      }));
+    } else {
+      setCurrentUpdate(null);
+      setUpdateStatus((prev) => ({ ...prev, state: 'up_to_date' }));
+    }
+  }, [handleUpdateSettings]);
+
+  const handleUpdateNow = useCallback(async () => {
+    if (!currentUpdate) return;
+    setUpdateStatus((prev) => ({
+      ...prev,
+      state: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: 0,
+    }));
+    try {
+      await downloadUpdate(currentUpdate, (downloaded, total) => {
+        setUpdateStatus((prev) => ({
+          ...prev,
+          state: 'downloading',
+          downloadedBytes: downloaded,
+          totalBytes: total,
+        }));
+      });
+      setUpdateStatus((prev) => ({ ...prev, state: 'ready' }));
+    } catch (err) {
+      setUpdateStatus((prev) => ({
+        ...prev,
+        state: 'error',
+        errorMessage: String(err),
+      }));
+    }
+  }, [currentUpdate]);
+
+  const handleRestartToUpdate = useCallback(async () => {
+    if (!currentUpdate) return;
+    const installRes = await installUpdateSafe(currentUpdate);
+    if (!installRes.success) {
+      if (installRes.activeDownloads && installRes.activeDownloads > 0) {
+        setUpdateStatus((prev) => ({
+          ...prev,
+          state: 'blocked_active_downloads',
+          activeDownloadsCount: installRes.activeDownloads,
+        }));
+        showToast('Pause active downloads before restarting to install the update');
+      } else {
+        setUpdateStatus((prev) => ({
+          ...prev,
+          state: 'error',
+          errorMessage: installRes.error || 'Failed to install update',
+        }));
+      }
+    }
+  }, [currentUpdate, showToast]);
+
+  const handleDismissBanner = useCallback(() => {
+    setBannerDismissed(true);
+    handleUpdateSettings({
+      ...settingsRef.current,
+      remindLaterUntil: Date.now() + 24 * 60 * 60 * 1000,
+    });
+  }, [handleUpdateSettings]);
+
+  // Download State Synchronization
   useEffect(() => {
     knownIdsRef.current = new Set(downloads.map((d) => d.id));
   }, [downloads]);
 
-  // Load downloads from SQLite backend (strictly real data; demo items only if explicitly ?demo=1)
   const loadDownloads = useCallback(async () => {
     if (isDemoMode) {
       setDownloads(DEMO_DOWNLOADS);
@@ -550,9 +538,6 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       });
       knownIdsRef.current = new Set(resolved.map((d) => d.id));
       setDownloads(resolved);
-      setSelectedIds((prev) =>
-        prev.size > 0 ? prev : new Set(resolved.length > 0 ? [resolved[0].id] : [])
-      );
     } catch (err) {
       console.error('Failed to load downloads from SQLite:', err);
       setDownloads([]);
@@ -598,12 +583,12 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
                 v2.stage === 'COMPLETED'
                   ? 'completed'
                   : v2.stage === 'FAILED'
-                  ? 'failed'
-                  : v2.stage === 'PAUSED'
-                  ? 'paused'
-                  : v2.stage === 'CANCELED'
-                  ? 'cancelled'
-                  : job.state,
+                    ? 'failed'
+                    : v2.stage === 'PAUSED'
+                      ? 'paused'
+                      : v2.stage === 'CANCELED'
+                        ? 'cancelled'
+                        : job.state,
             };
           }
         }
@@ -658,9 +643,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       const cleanUrl = (url || '').trim();
       if (!cleanUrl) return;
       if (requestId) {
-        if (handledPlaylistRequestIdsRef.current.has(requestId)) {
-          return;
-        }
+        if (handledPlaylistRequestIdsRef.current.has(requestId)) return;
         handledPlaylistRequestIdsRef.current.add(requestId);
         if (handledPlaylistRequestIdsRef.current.size > 100) {
           const oldest = handledPlaylistRequestIdsRef.current.values().next().value;
@@ -673,7 +656,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
         }
       }
       setIsAddModalOpen(false);
-      setIsSettingsModalOpen(false);
+      setIsAboutOpen(false);
       setDeleteConfirmJobs(null);
       setContextMenu(null);
       setPlaylistModalState({
@@ -697,8 +680,8 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       const latest = fresh[fresh.length - 1];
       const superseded = fresh.slice(0, -1).map((r) => r.request_id);
       openPlaylistDialog(latest.url, latest.request_id, superseded);
-    } catch (err) {
-      console.error('Failed to synchronize pending playlist requests:', err);
+    } catch {
+      // ignore outside Tauri
     }
   }, [openPlaylistDialog]);
 
@@ -706,27 +689,9 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     let disposed = false;
     if (!isDemoMode) {
       void (async () => {
-        if (!disposed) {
-          await loadDownloads();
-        }
+        if (!disposed) await loadDownloads();
       })();
     }
-
-    invoke<string>('get_default_download_dir')
-      .then((dir) => {
-        if (dir) {
-          setSettings((prev) => (prev.dir && prev.dir.trim() !== '' ? prev : { ...prev, dir }));
-        }
-      })
-      .catch((err) => console.error('Failed to get default dir:', err));
-
-    const checkExt = () => {
-      invoke<boolean>('check_extension_status')
-        .then((status) => setIsExtensionConnected(!!status))
-        .catch(() => setIsExtensionConnected(false));
-    };
-    checkExt();
-    const extInterval = setInterval(checkExt, 8000);
 
     const handleVisibilityChange = () => {
       if (!document.hidden) {
@@ -739,7 +704,6 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
 
     const unlistenPromise = listen<DownloadEvent>('download-event', (event) => {
       const payload = event.payload;
-
       if (payload.type === 'V2Progress') {
         const p = payload.payload;
         if (!knownIdsRef.current.has(p.task_id)) {
@@ -813,30 +777,18 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       if (id) {
         pendingProgressRef.current.delete(id);
         setDownloads((prev) => prev.filter((j) => j.id !== id));
-        setSelectedIds((prev) => {
-          if (!prev.has(id)) return prev;
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
       }
     });
 
     const unlistenPlaylistRequestPromise = listen<PendingPlaylistRequest>(
       'open-playlist-modal-request',
       (event) => {
-        const req = event.payload;
-        if (req?.url) {
-          openPlaylistDialog(req.url, req.request_id);
-        }
+        if (event.payload?.url) openPlaylistDialog(event.payload.url, event.payload.request_id);
       }
     );
 
     const unlistenPlaylistModalPromise = listen<string>('open-playlist-modal', (event) => {
-      const url = event.payload;
-      if (url) {
-        openPlaylistDialog(url);
-      }
+      if (event.payload) openPlaylistDialog(event.payload);
     });
 
     const unlistenNotifyPromise = listen<{ id: string; filename: string }>(
@@ -877,19 +829,14 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       .then(async () => {
         if (disposed) return;
         await invoke('frontend_ready').catch(() => {
-          invoke('show_main_window').catch(() => { });
+          invoke('show_main_window').catch(() => {});
         });
-        if (!disposed) {
-          await syncPendingPlaylistRequests();
-        }
+        if (!disposed) await syncPendingPlaylistRequests();
       })
-      .catch((err) => {
-        console.error('Failed to register Tauri listeners:', err);
-      });
+      .catch(() => {});
 
     return () => {
       disposed = true;
-      clearInterval(extInterval);
       if (flushTimerRef.current !== null) {
         clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
@@ -915,90 +862,99 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     syncPendingPlaylistRequests,
   ]);
 
-  const categoryCounts = useMemo<CategoryCounts>(() => {
-    let unf = 0;
-    let fin = 0;
-    let video = 0;
-    let music = 0;
-    let compressed = 0;
-    let programs = 0;
-    let documents = 0;
+  // Derived counters, totals, and live speed graph samples (timer active ONLY while downloading & visible)
+  const {
+    filterCounts,
+    activeCount,
+    completedCount,
+    pausedCount,
+    totalSpeedBps,
+    totalDownloadedBytes,
+    totalQueueBytes,
+  } = useMemo(() => {
+    let run = 0;
+    let done = 0;
+    let pause = 0;
+    let fail = 0;
+    let speed = 0;
+    let totalDone = 0;
+    let totalSize = 0;
 
     for (let i = 0; i < downloads.length; i++) {
       const d = downloads[i];
-      if (d.state === 'completed') fin++;
-      else unf++;
+      if (d.state === 'downloading' || d.state === 'probing' || d.state === 'verifying') {
+        run++;
+        if (d.state === 'downloading' || d.state === 'probing') {
+          speed += d.speed_bps || 0;
+        }
+      } else if (d.state === 'completed') {
+        done++;
+      } else if (
+        d.state === 'paused' ||
+        d.state === 'queued' ||
+        d.state === 'scheduled' ||
+        d.state === 'pausing'
+      ) {
+        pause++;
+      } else if (d.state === 'failed' || d.state === 'cancelled') {
+        fail++;
+      }
 
-      const cat = typeOfJob(d);
-      if (cat === 'Video') video++;
-      else if (cat === 'Music') music++;
-      else if (cat === 'Compressed') compressed++;
-      else if (cat === 'Programs') programs++;
-      else if (cat === 'Documents') documents++;
+      const itemTotal = d.total_bytes || d.downloaded_bytes || 0;
+      const itemDone = d.state === 'completed' ? itemTotal : d.downloaded_bytes || 0;
+      totalDone += itemDone;
+      totalSize += itemTotal;
     }
 
     return {
-      all: downloads.length,
-      unf,
-      fin,
-      Video: video,
-      Music: music,
-      Compressed: compressed,
-      Programs: programs,
-      Documents: documents,
+      filterCounts: {
+        all: downloads.length,
+        run,
+        done,
+        pause,
+        fail,
+      } satisfies StatusFilterCounts,
+      activeCount: run,
+      completedCount: done,
+      pausedCount: pause,
+      totalSpeedBps: speed,
+      totalDownloadedBytes: totalDone,
+      totalQueueBytes: totalSize,
     };
   }, [downloads]);
 
-  const { activeCount, totalSpeedBps, completedJobs } = useMemo(() => {
-    let active = 0;
-    let speed = 0;
-    const completed: DownloadJob[] = [];
-    for (let i = 0; i < downloads.length; i++) {
-      const d = downloads[i];
-      if (d.state === 'downloading' || d.state === 'probing') {
-        active++;
-        speed += d.speed_bps || 0;
-      }
-      if (d.state === 'completed') {
-        completed.push(d);
-      }
+  const [waveSamples, setWaveSamples] = useState<number[]>(() => Array(40).fill(0));
+  const totalSpeedRef = useRef(0);
+  useEffect(() => {
+    totalSpeedRef.current = totalSpeedBps;
+  }, [totalSpeedBps]);
+
+  useEffect(() => {
+    if (activeCount === 0) {
+      return;
     }
-    return { activeCount: active, totalSpeedBps: speed, completedJobs: completed };
-  }, [downloads]);
+    const pushSample = () => {
+      if (document.hidden) return;
+      const mbps = totalSpeedRef.current / 1_048_576;
+      setWaveSamples((prev) => [...prev.slice(1), mbps]);
+    };
+    const timerId = window.setInterval(pushSample, 1000);
+    return () => window.clearInterval(timerId);
+  }, [activeCount]);
+
+  const displayWaveSamples = useMemo(() => {
+    if (activeCount > 0 && totalSpeedBps > 0 && waveSamples[waveSamples.length - 1] === 0) {
+      return [...waveSamples.slice(1), totalSpeedBps / 1_048_576];
+    }
+    return waveSamples;
+  }, [activeCount, totalSpeedBps, waveSamples]);
 
   const selectedJobs = useMemo(() => {
     return downloads.filter((d) => selectedIds.has(d.id));
   }, [downloads, selectedIds]);
 
-  const canResume = useMemo(() => {
-    return selectedJobs.some((j) =>
-      ['paused', 'queued', 'failed', 'cancelled'].includes(j.state)
-    );
-  }, [selectedJobs]);
-
-  const canPause = useMemo(() => {
-    return selectedJobs.some((j) => j.state === 'downloading' || j.state === 'probing');
-  }, [selectedJobs]);
-
   const filteredDownloads = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = downloads.filter((d) => {
-      let matchesCategory = false;
-      if (currentCategory === 'all') {
-        matchesCategory = true;
-      } else if (currentCategory === 'unf') {
-        matchesCategory = d.state !== 'completed';
-      } else if (currentCategory === 'fin') {
-        matchesCategory = d.state === 'completed';
-      } else {
-        matchesCategory = typeOfJob(d) === currentCategory;
-      }
-
-      if (!matchesCategory) return false;
-      if (!q) return true;
-      return d.filename.toLowerCase().includes(q) || d.url.toLowerCase().includes(q);
-    });
-
+    const filtered = downloads.filter((d) => matchesStatusFilter(d, currentFilter));
     if (!sortField) return filtered;
 
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -1015,8 +971,14 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
         case 'status':
           return dir * (computeJobPercent(a) - computeJobPercent(b));
         case 'eta': {
-          const ae = a.state === 'downloading' && a.eta_seconds != null ? a.eta_seconds : Number.MAX_SAFE_INTEGER;
-          const be = b.state === 'downloading' && b.eta_seconds != null ? b.eta_seconds : Number.MAX_SAFE_INTEGER;
+          const ae =
+            a.state === 'downloading' && a.eta_seconds != null
+              ? a.eta_seconds
+              : Number.MAX_SAFE_INTEGER;
+          const be =
+            b.state === 'downloading' && b.eta_seconds != null
+              ? b.eta_seconds
+              : Number.MAX_SAFE_INTEGER;
           return dir * (ae - be);
         }
         case 'speed':
@@ -1028,7 +990,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
         }
       }
     });
-  }, [downloads, currentCategory, searchQuery, sortField, sortDir]);
+  }, [downloads, currentFilter, sortField, sortDir]);
 
   const handleSortHeaderClick = useCallback(
     (field: SortField) => {
@@ -1042,20 +1004,124 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     [sortField]
   );
 
-  const handleSortMenuSelect = useCallback((field: SortField | null) => {
-    if (field === null) {
-      setSortField(null);
+  // Quick Download bar: dispatches Playlists -> PlaylistModal, Media URLs -> AddDownloadV2,
+  // Direct HTTP links -> real V2 direct submission + opens native Download Popup automatically
+  const effectiveQuickConnections = useMemo(() => {
+    return settings.ultraFast !== false
+      ? Math.max(8, Math.min(32, settings.con || 16))
+      : Math.max(1, Math.min(4, settings.con || 4));
+  }, [settings.ultraFast, settings.con]);
+
+  const handleQuickStartDownload = useCallback(async () => {
+    if (quickSubmitting) return;
+    const raw = quickUrl.trim();
+    if (!/^https?:\/\//i.test(raw)) {
+      setQuickUrlBad(true);
+      urlInputRef.current?.focus();
+      showToast('Paste a valid link first (https://…)');
       return;
     }
-    setSortField(field);
-    setSortDir(field === 'filename' || field === 'eta' ? 'asc' : 'desc');
-  }, []);
+
+    const playlistCheck = inspectPlaylistUrl(raw);
+    if (playlistCheck.isPlaylist) {
+      if (playlistCheck.isSupported) {
+        setQuickUrl('');
+        openPlaylistDialog(playlistCheck.canonicalUrl || raw);
+      } else {
+        setAddModalInitialUrl(raw);
+        setIsAddModalOpen(true);
+        setQuickUrl('');
+      }
+      return;
+    }
+
+    if (isMediaPageUrl(raw)) {
+      setAddModalInitialUrl(raw);
+      setIsAddModalOpen(true);
+      setQuickUrl('');
+      return;
+    }
+
+    setQuickSubmitting(true);
+    try {
+      const classified = await tauriDownloadV2Client.classifyDownloadInputV2(raw);
+      if (classified.preliminary_kind !== 'direct_http') {
+        setAddModalInitialUrl(raw);
+        setIsAddModalOpen(true);
+        setQuickUrl('');
+        return;
+      }
+
+      let targetDir = settingsRef.current.dir?.trim() || '';
+      if (isInvalidDownloadDirFallback(targetDir) || isLegacyPlaceholderDownloadDir(targetDir)) {
+        try {
+          const resolved = (await invoke<string>('get_default_download_dir'))?.trim() || '';
+          if (isInvalidDownloadDirFallback(resolved)) {
+            throw new Error('Default download folder could not be resolved.');
+          }
+          targetDir = resolved;
+          setDefaultDirError(null);
+          setSettings((prev) => {
+            if (
+              !isInvalidDownloadDirFallback(prev.dir) &&
+              !isLegacyPlaceholderDownloadDir(prev.dir)
+            ) {
+              return prev;
+            }
+            const updated = { ...prev, dir: resolved };
+            settingsRef.current = updated;
+            return updated;
+          });
+        } catch (dirErr) {
+          setDefaultDirError(
+            `Could not resolve default Downloads folder: ${dirErr instanceof Error ? dirErr.message : String(dirErr)}`
+          );
+          showToast('Choose a default Downloads folder in Settings before starting a download');
+          setSettingsSection('engine');
+          setActiveView('settings');
+          return;
+        }
+      }
+
+      const job = await tauriDownloadV2Client.submitDirectDownloadV2({
+        url: classified.canonical_url,
+        destination: targetDir,
+        max_connections: effectiveQuickConnections,
+        priority: 'normal',
+        start_immediately: true,
+      });
+
+      setQuickUrl('');
+      setQuickUrlBad(false);
+      if (currentFilter === 'done' || currentFilter === 'fail') {
+        setCurrentFilter('all');
+      }
+      await loadDownloads();
+      showToast(`Started download: ${job.filename}`);
+      invoke('open_progress_window', { id: job.id, force: true }).catch(() => {});
+    } catch {
+      // Fallback to AddDownloadV2 dialog when discovery/metadata interaction is needed
+      setAddModalInitialUrl(raw);
+      setIsAddModalOpen(true);
+      setQuickUrl('');
+    } finally {
+      setQuickSubmitting(false);
+    }
+  }, [
+    quickSubmitting,
+    quickUrl,
+    openPlaylistDialog,
+    effectiveQuickConnections,
+    currentFilter,
+    loadDownloads,
+    showToast,
+  ]);
 
   // Actions
   const handleAddV2Submitted = useCallback(
     async (job: DownloadJob, started: boolean) => {
-      if (currentCategory === 'fin') {
-        setCurrentCategory('all');
+      if (currentFilter === 'done' || currentFilter === 'fail') {
+        setCurrentFilter('all');
       }
       await loadDownloads();
       showToast(
@@ -1065,14 +1131,17 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
             ? `Started download: ${job.filename}`
             : `Added to queue: ${job.filename}`
       );
+      if (started) {
+        invoke('open_progress_window', { id: job.id, force: true }).catch(() => {});
+      }
     },
-    [currentCategory, loadDownloads, showToast]
+    [currentFilter, loadDownloads, showToast]
   );
 
   const handleTogglePause = useCallback(
     async (job: DownloadJob) => {
       try {
-        if (job.state === 'downloading' || job.state === 'probing') {
+        if (job.state === 'downloading' || job.state === 'probing' || job.state === 'verifying') {
           await invoke('pause_download', { id: job.id });
           showToast(`Paused ${job.filename}`);
         } else {
@@ -1081,6 +1150,18 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
         }
       } catch (err) {
         showToast(`Action failed: ${String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleCancelJob = useCallback(
+    async (job: DownloadJob) => {
+      try {
+        await invoke('cancel_download', { id: job.id });
+        showToast(`Cancelled ${job.filename}`);
+      } catch (err) {
+        showToast(`Cancel failed: ${String(err)}`);
       }
     },
     [showToast]
@@ -1114,9 +1195,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       }
       if (affected > 0) {
         showToast(
-          shouldPause
-            ? `Paused ${affected} download(s)`
-            : `Resumed ${affected} download(s)`
+          shouldPause ? `Paused ${affected} download(s)` : `Resumed ${affected} download(s)`
         );
       }
     },
@@ -1145,40 +1224,11 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
       try {
         await invoke('open_progress_window', { id: job.id, force: true });
       } catch (err) {
-        console.error('Failed to open native progress window:', err);
         showToast(`Could not open progress window: ${String(err)}`);
       }
     },
     [showToast]
   );
-
-  const handleStopAll = useCallback(async () => {
-    const active = downloads.filter(
-      (d) => d.state === 'downloading' || d.state === 'probing'
-    );
-    for (const job of active) {
-      try {
-        await invoke('pause_download', { id: job.id });
-      } catch (err) {
-        console.error(err);
-      }
-    }
-    showToast('Stopped all active downloads');
-  }, [downloads, showToast]);
-
-  const handleStartQueue = useCallback(async () => {
-    const paused = downloads.filter(
-      (d) => d.state === 'paused' || d.state === 'queued'
-    );
-    for (const job of paused) {
-      try {
-        await invoke('resume_download', { id: job.id });
-      } catch (err) {
-        console.error(err);
-      }
-    }
-    showToast('Started download queue');
-  }, [downloads, showToast]);
 
   const handleBulkDelete = async (jobsToDelete: DownloadJob[], deleteFiles: boolean) => {
     const ids = jobsToDelete.map((j) => j.id);
@@ -1278,7 +1328,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
           'Active downloads are still in progress. Exit TORI Download Manager anyway?'
         );
         if (confirmed) {
-          await invoke('exit_app', { force: true }).catch(() => { });
+          await invoke('exit_app', { force: true }).catch(() => {});
         }
       } else {
         showToast(`Exit failed: ${String(err)}`);
@@ -1290,44 +1340,21 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     (e: React.MouseEvent, id: string) => {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-
-        if (e.shiftKey && (e.ctrlKey || e.metaKey)) {
-          if (!lastFocusedId || !filteredDownloads.some((d) => d.id === lastFocusedId)) {
-            next.add(id);
-          } else {
-            const fromIdx = filteredDownloads.findIndex((d) => d.id === lastFocusedId);
-            const toIdx = filteredDownloads.findIndex((d) => d.id === id);
-            const start = Math.min(fromIdx, toIdx);
-            const end = Math.max(fromIdx, toIdx);
-            for (let i = start; i <= end; i++) {
-              next.add(filteredDownloads[i].id);
-            }
-          }
-          return next;
-        }
-
-        if (e.shiftKey) {
-          const rangeSet = new Set<string>();
-          if (!lastFocusedId || !filteredDownloads.some((d) => d.id === lastFocusedId)) {
-            rangeSet.add(id);
-          } else {
-            const fromIdx = filteredDownloads.findIndex((d) => d.id === lastFocusedId);
-            const toIdx = filteredDownloads.findIndex((d) => d.id === id);
-            const start = Math.min(fromIdx, toIdx);
-            const end = Math.max(fromIdx, toIdx);
-            for (let i = start; i <= end; i++) {
-              rangeSet.add(filteredDownloads[i].id);
-            }
+        if (e.shiftKey && lastFocusedId && filteredDownloads.some((d) => d.id === lastFocusedId)) {
+          const fromIdx = filteredDownloads.findIndex((d) => d.id === lastFocusedId);
+          const toIdx = filteredDownloads.findIndex((d) => d.id === id);
+          const rangeSet = e.ctrlKey || e.metaKey ? next : new Set<string>();
+          const start = Math.min(fromIdx, toIdx);
+          const end = Math.max(fromIdx, toIdx);
+          for (let i = start; i <= end; i++) {
+            rangeSet.add(filteredDownloads[i].id);
           }
           return rangeSet;
         }
 
         if (e.ctrlKey || e.metaKey) {
-          if (next.has(id)) {
-            next.delete(id);
-          } else {
-            next.add(id);
-          }
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
           return next;
         }
 
@@ -1342,9 +1369,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
   const handleRowContextMenu = useCallback((e: React.MouseEvent, job: DownloadJob) => {
     e.preventDefault();
     setSelectedIds((prev) => {
-      if (prev.has(job.id)) {
-        return prev;
-      }
+      if (prev.has(job.id)) return prev;
       setLastFocusedId(job.id);
       return new Set([job.id]);
     });
@@ -1352,45 +1377,30 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
   }, []);
 
   const handleTableBackgroundClick = useCallback((e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('.tr')) {
-      return;
-    }
+    if ((e.target as HTMLElement).closest('.rw')) return;
     setSelectedIds(new Set());
     setLastFocusedId(null);
   }, []);
 
-  // Keyboard shortcuts & table navigation
+  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (isAddModalOpen || rescheduleJob !== null) {
-          // Native <dialog> modals manage Escape themselves (cancelling discovery first if active).
-          return;
-        }
-        setPlaylistModalState(null);
-        setIsSettingsModalOpen(false);
-        setDeleteConfirmJobs(null);
-        setContextMenu(null);
-        return;
-      }
-
       if ((e.ctrlKey || e.metaKey) && (e.key === 'n' || e.key === 'N')) {
         e.preventDefault();
+        setAddModalInitialUrl(quickUrl.trim() || undefined);
         setIsAddModalOpen(true);
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
         return;
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key === ',') {
         e.preventDefault();
-        setSettingsInitialTab('engine');
-        setIsSettingsModalOpen(true);
+        setSettingsSection('engine');
+        setActiveView('settings');
+        return;
+      }
+
+      if (e.key === 'Escape' && activeView === 'settings' && !isAboutOpen) {
+        setActiveView('main');
         return;
       }
 
@@ -1400,52 +1410,14 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
 
       if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
         e.preventDefault();
-        const allIds = new Set(filteredDownloads.map((d) => d.id));
-        setSelectedIds(allIds);
+        setSelectedIds(new Set(filteredDownloads.map((d) => d.id)));
         return;
       }
 
-      const list = filteredDownloads;
-      const currentIndex = lastFocusedId
-        ? list.findIndex((x) => x.id === lastFocusedId)
-        : -1;
-
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        const nextIdx = Math.min(list.length - 1, currentIndex + 1);
-        if (nextIdx >= 0 && nextIdx < list.length) {
-          const nextId = list[nextIdx].id;
-          if (e.shiftKey) {
-            setSelectedIds((prev) => {
-              const next = new Set(prev);
-              next.add(nextId);
-              return next;
-            });
-          } else {
-            setSelectedIds(new Set([nextId]));
-          }
-          setLastFocusedId(nextId);
-        }
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        const prevIdx = Math.max(0, currentIndex - 1);
-        if (prevIdx >= 0 && prevIdx < list.length) {
-          const prevId = list[prevIdx].id;
-          if (e.shiftKey) {
-            setSelectedIds((prev) => {
-              const next = new Set(prev);
-              next.add(prevId);
-              return next;
-            });
-          } else {
-            setSelectedIds(new Set([prevId]));
-          }
-          setLastFocusedId(prevId);
-        }
-      } else if (e.key === ' ' && selectedJobs.length > 0) {
+      if (e.key === ' ' && selectedJobs.length > 0 && activeView === 'main') {
         e.preventDefault();
         handleBulkTogglePause(selectedJobs);
-      } else if (e.key === 'Delete' && selectedJobs.length > 0) {
+      } else if (e.key === 'Delete' && selectedJobs.length > 0 && activeView === 'main') {
         e.preventDefault();
         setDeleteConfirmJobs(selectedJobs);
       }
@@ -1453,124 +1425,293 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [filteredDownloads, handleBulkTogglePause, lastFocusedId, selectedJobs]);
+  }, [activeView, filteredDownloads, handleBulkTogglePause, isAboutOpen, quickUrl, selectedJobs]);
 
-  const singleSelected = selectedJobs.length === 1 ? selectedJobs[0] : null;
+  const hasUpdateNotification =
+    updateStatus.state === 'available' ||
+    updateStatus.state === 'downloading' ||
+    updateStatus.state === 'ready' ||
+    updateStatus.state === 'blocked_active_downloads';
+
+  const updatePillText =
+    updateStatus.state === 'ready'
+      ? 'Restart to update'
+      : updateStatus.state === 'available'
+        ? 'Update available'
+        : null;
+
+  const showBanner =
+    activeView === 'main' &&
+    hasUpdateNotification &&
+    !(bannerDismissed && updateStatus.state === 'available');
+
+  const bannerPct =
+    updateStatus.totalBytes > 0
+      ? Math.min(100, Math.round((updateStatus.downloadedBytes / updateStatus.totalBytes) * 100))
+      : 0;
 
   return (
     <div className="win" id="main">
-      <TitleBar title="Tori Download Manager" />
-
-      <MenuBar
-        selectedCount={selectedJobs.length}
-        singleSelectedComplete={!!singleSelected && singleSelected.state === 'completed'}
-        hasSingleSelection={!!singleSelected}
-        canResume={canResume}
-        canPause={canPause}
-        hasActiveDownloads={activeCount > 0}
-        hasCompletedDownloads={completedJobs.length > 0}
-        currentCategory={currentCategory}
-        sortField={sortField}
-        currentTheme={settings.theme}
-        isModalOpen={
-          isAddModalOpen ||
-          isSettingsModalOpen ||
-          !!playlistModalState ||
-          !!deleteConfirmJobs ||
-          !!availableUpdate
-        }
-        onAdd={() => setIsAddModalOpen(true)}
-        onResumeSelected={() => handleBulkTogglePause(selectedJobs, 'resume')}
-        onPauseSelected={() => handleBulkTogglePause(selectedJobs, 'pause')}
-        onStopAll={handleStopAll}
-        onStartQueue={handleStartQueue}
-        onOpenFile={() => singleSelected && handleOpenFile(singleSelected.target_path)}
-        onOpenFolder={() => singleSelected && handleOpenFolder(singleSelected.target_path)}
-        onOpenProgress={() => singleSelected && handleOpenProgress(singleSelected)}
-        onCopyUrl={() => singleSelected && handleCopyUrl(singleSelected.url)}
-        onRetrySelected={() => singleSelected && handleRetry(singleSelected)}
-        onVerifyChecksum={() => singleSelected && handleVerifyChecksum(singleSelected.target_path)}
-        onDeleteSelected={() => selectedJobs.length > 0 && setDeleteConfirmJobs(selectedJobs)}
-        onClearCompleted={() => completedJobs.length > 0 && setDeleteConfirmJobs(completedJobs)}
-        onSelectAll={() => setSelectedIds(new Set(filteredDownloads.map((d) => d.id)))}
-        onClearSelection={() => {
-          setSelectedIds(new Set());
-          setLastFocusedId(null);
-        }}
-        onSelectCategory={setCurrentCategory}
-        onSortBy={handleSortMenuSelect}
-        onChangeTheme={(theme) => handleUpdateSettings({ ...settingsRef.current, theme })}
-        onOpenSettings={(tab = 'engine') => {
-          setSettingsInitialTab(tab);
-          setIsSettingsModalOpen(true);
-        }}
-        onOpenDataFolder={handleOpenDataFolder}
-        onExit={handleExitApp}
+      <TitleBar
+        title="Download Manager"
+        brandTitle
+        updatePillText={updatePillText}
+        onUpdatePillClick={() => setIsAboutOpen(true)}
       />
 
-      <ToolBar
-        onAdd={() => setIsAddModalOpen(true)}
-        onResume={() => handleBulkTogglePause(selectedJobs, 'resume')}
-        onPause={() => handleBulkTogglePause(selectedJobs, 'pause')}
-        onStopAll={handleStopAll}
-        onDelete={() => selectedJobs.length > 0 && setDeleteConfirmJobs(selectedJobs)}
-        onStartQueue={handleStartQueue}
-        onOpenSettings={() => {
-          setSettingsInitialTab('engine');
-          setIsSettingsModalOpen(true);
-        }}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        selectedCount={selectedJobs.length}
-        canResume={canResume}
-        canPause={canPause}
-        searchInputRef={searchInputRef}
-      />
-
-      <div id="body">
+      <div className="body">
         <SideBar
-          currentCategory={currentCategory}
-          onSelectCategory={setCurrentCategory}
-          allCount={categoryCounts.all}
-          unfCount={categoryCounts.unf}
-          finCount={categoryCounts.fin}
-          videoCount={categoryCounts.Video}
-          musicCount={categoryCounts.Music}
-          compressedCount={categoryCounts.Compressed}
-          programsCount={categoryCounts.Programs}
-          documentsCount={categoryCounts.Documents}
+          activeView={activeView}
+          currentFilter={currentFilter}
+          counts={filterCounts}
+          hasUpdateNotification={hasUpdateNotification}
+          onSelectFilter={(filter) => {
+            setCurrentFilter(filter);
+            setActiveView('main');
+          }}
+          onOpenSettings={() => {
+            setSettingsSection('engine');
+            setActiveView('settings');
+          }}
+          onOpenAbout={() => setIsAboutOpen(true)}
+          onExit={handleExitApp}
         />
 
-        <DownloadTable
-          downloads={filteredDownloads}
-          selectedIds={selectedIds}
-          focusedId={lastFocusedId}
-          sortField={sortField}
-          sortDir={sortDir}
-          onSortChange={handleSortHeaderClick}
-          onSelect={handleRowSelect}
-          onOpenProgress={handleOpenProgress}
-          onContextMenu={handleRowContextMenu}
-          onBackgroundClick={handleTableBackgroundClick}
-        />
+        <main className="main">
+          {activeView === 'settings' ? (
+            <SettingsPage
+              settings={settings}
+              defaultDirError={defaultDirError}
+              appVersion={appVersion}
+              updateStatus={updateStatus}
+              initialSection={settingsSection}
+              onUpdateSettings={handleUpdateSettings}
+              onCheckForUpdates={handleCheckForUpdates}
+              onUpdateNow={handleUpdateNow}
+              onRestartNow={handleRestartToUpdate}
+              onOpenAbout={() => setIsAboutOpen(true)}
+              onFlash={showToast}
+            />
+          ) : (
+            <>
+              {/* Update notification banner */}
+              {showBanner && (
+                <div className="ban" role="status">
+                  {updateStatus.state === 'available' && (
+                    <>
+                      <i className="ch" aria-hidden="true">
+                        <ToriIcon name="up" />
+                      </i>
+                      <div className="t">
+                        <b>Tori {updateStatus.newVersion} is available</b>
+                        <small>
+                          {updateStatus.releaseNotes
+                            ? updateStatus.releaseNotes.split(/\r?\n/)[0]
+                            : 'A new verified TORI release is ready to download.'}
+                        </small>
+                      </div>
+                      <button type="button" className="bt" onClick={() => setIsAboutOpen(true)}>
+                        What&apos;s new
+                      </button>
+                      <button type="button" className="bt" onClick={handleDismissBanner}>
+                        Later
+                      </button>
+                      <button type="button" className="bt def" onClick={handleUpdateNow}>
+                        Update now
+                      </button>
+                    </>
+                  )}
+
+                  {updateStatus.state === 'downloading' && (
+                    <>
+                      <i className="ch" aria-hidden="true">
+                        <ToriIcon name="up" />
+                      </i>
+                      <div className="t">
+                        <b>Downloading update {updateStatus.newVersion || ''}…</b>
+                        <div className="ubar">
+                          <i style={{ width: `${bannerPct}%` }} />
+                        </div>
+                      </div>
+                      <b>{bannerPct}%</b>
+                    </>
+                  )}
+
+                  {(updateStatus.state === 'ready' ||
+                    updateStatus.state === 'blocked_active_downloads') && (
+                    <>
+                      <i
+                        className="ch"
+                        style={{ '--c': '#22c55e' } as React.CSSProperties}
+                        aria-hidden="true"
+                      >
+                        <ToriIcon name="done" />
+                      </i>
+                      <div className="t">
+                        <b>Update {updateStatus.newVersion || ''} is ready</b>
+                        <small>
+                          {updateStatus.state === 'blocked_active_downloads'
+                            ? `Finish or pause ${updateStatus.activeDownloadsCount} active download(s) before restarting.`
+                            : 'Restart Tori to finish installing.'}
+                        </small>
+                      </div>
+                      <button type="button" className="bt" onClick={handleDismissBanner}>
+                        Later
+                      </button>
+                      <button type="button" className="bt def" onClick={handleRestartToUpdate}>
+                        Restart now
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Top row: Link input + Start Download + Ultra Fast */}
+              <div className="top">
+                <div className={`url ${quickUrlBad ? 'bad' : ''}`}>
+                  <ToriIcon name="lnk" />
+                  <input
+                    ref={urlInputRef}
+                    value={quickUrl}
+                    placeholder="Paste your download link here..."
+                    aria-label="Paste your download link here"
+                    onChange={(e) => {
+                      setQuickUrl(e.target.value);
+                      if (quickUrlBad) setQuickUrlBad(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void handleQuickStartDownload();
+                      }
+                    }}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  className="go"
+                  disabled={quickSubmitting}
+                  onClick={() => void handleQuickStartDownload()}
+                >
+                  <ToriIcon name="play" filled />
+                  <span>Start Download</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`ul ${settings.ultraFast !== false ? '' : 'off'}`}
+                  aria-pressed={settings.ultraFast !== false}
+                  onClick={() =>
+                    handleUpdateSettings({
+                      ...settingsRef.current,
+                      ultraFast: settings.ultraFast === false,
+                    })
+                  }
+                  title="Toggle multi-thread acceleration"
+                >
+                  <ToriIcon name="bolt" filled />
+                  <span>{settings.ultraFast !== false ? 'Ultra Fast' : 'Normal'}</span>
+                </button>
+              </div>
+
+              {/* 4 Stat cards */}
+              <div className="stats">
+                <div className="st" style={{ '--c': 'var(--red-1)' } as React.CSSProperties}>
+                  <div className="ic" aria-hidden="true">
+                    <ToriIcon name="run" />
+                  </div>
+                  <div>
+                    <b>{activeCount}</b>
+                    <span>Active</span>
+                  </div>
+                </div>
+
+                <div className="st" style={{ '--c': 'var(--green)' } as React.CSSProperties}>
+                  <div className="ic" aria-hidden="true">
+                    <ToriIcon name="done" />
+                  </div>
+                  <div>
+                    <b>{completedCount}</b>
+                    <span>Completed</span>
+                  </div>
+                </div>
+
+                <div className="st" style={{ '--c': 'var(--purple)' } as React.CSSProperties}>
+                  <div className="ic" aria-hidden="true">
+                    <ToriIcon name="pause" />
+                  </div>
+                  <div>
+                    <b>{pausedCount}</b>
+                    <span>Paused</span>
+                  </div>
+                </div>
+
+                <div className="st" style={{ '--c': 'var(--blue)' } as React.CSSProperties}>
+                  <div className="ic" aria-hidden="true">
+                    <ToriIcon name="db" />
+                  </div>
+                  <div>
+                    <b>{totalDownloadedBytes > 0 ? `${Math.round(totalDownloadedBytes / 1048576) >= 1024 ? (totalDownloadedBytes / 1073741824).toFixed(1) + ' GB' : Math.round(totalDownloadedBytes / 1048576) + ' MB'}` : '0 MB'}</b>
+                    <span>Total Downloaded</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Download list */}
+              <DownloadTable
+                downloads={filteredDownloads}
+                selectedIds={selectedIds}
+                focusedId={lastFocusedId}
+                sortField={sortField}
+                sortDir={sortDir}
+                compactRows={Boolean(settings.compactRows)}
+                onSortChange={handleSortHeaderClick}
+                onSelect={handleRowSelect}
+                onOpenProgress={handleOpenProgress}
+                onPauseResume={handleTogglePause}
+                onCancel={handleCancelJob}
+                onRetry={handleRetry}
+                onOpenFolder={handleOpenFolder}
+                onDelete={(jobsToDelete) => setDeleteConfirmJobs(jobsToDelete)}
+                onContextMenu={handleRowContextMenu}
+                onBackgroundClick={handleTableBackgroundClick}
+              />
+
+              {/* Footer */}
+              <FooterBar
+                totalSpeedBps={totalSpeedBps}
+                downloadedBytes={totalDownloadedBytes}
+                totalBytes={totalQueueBytes}
+                showSpeedGraph={settings.showSpeedGraph !== false}
+                waveSamples={displayWaveSamples}
+              />
+            </>
+          )}
+        </main>
       </div>
 
-      <StatusBar
-        activeCount={activeCount}
-        totalSpeedBps={totalSpeedBps}
-        visibleCount={filteredDownloads.length}
-        totalCount={downloads.length}
-        isExtensionConnected={isExtensionConnected}
-        statusMessage={toastMessage}
+      {/* Modals & Popups */}
+      <AboutModal
+        isOpen={isAboutOpen}
+        appVersion={appVersion}
+        updateStatus={updateStatus}
+        onClose={() => setIsAboutOpen(false)}
+        onCheckForUpdates={handleCheckForUpdates}
+        onUpdateNow={handleUpdateNow}
+        onRestartNow={handleRestartToUpdate}
+        onOpenDataFolder={handleOpenDataFolder}
       />
 
-      {/* ================= MODALS & POPUPS ================= */}
       {isAddModalOpen && (
         <AddDownloadV2
-          initialUrl={urlParams.get('url') || undefined}
+          initialUrl={addModalInitialUrl}
           defaultDir={settings.dir}
-          defaultConnections={settings.con}
-          onClose={() => setIsAddModalOpen(false)}
+          defaultConnections={effectiveQuickConnections}
+          onClose={() => {
+            setIsAddModalOpen(false);
+            setAddModalInitialUrl(undefined);
+          }}
           onSubmitted={(job, started) => {
             void handleAddV2Submitted(job, started);
           }}
@@ -1603,57 +1744,6 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
         />
       )}
 
-      {availableUpdate && !isSettingsModalOpen && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 42,
-            right: 20,
-            background: 'var(--blue)',
-            color: '#fff',
-            padding: '8px 14px',
-            borderRadius: 8,
-            boxShadow: '0 4px 14px rgba(0,0,0,0.25)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            fontSize: 12,
-            fontWeight: 500,
-            zIndex: 9999,
-            cursor: 'pointer',
-          }}
-          onClick={() => {
-            setSettingsInitialTab('about');
-            setIsSettingsModalOpen(true);
-          }}
-        >
-          <span>✨ New version available: v{availableUpdate.version}</span>
-          <button
-            type="button"
-            style={{
-              background: 'rgba(255,255,255,0.25)',
-              border: 'none',
-              borderRadius: 4,
-              color: '#fff',
-              padding: '2px 8px',
-              fontSize: 11,
-              cursor: 'pointer',
-            }}
-          >
-            Review
-          </button>
-        </div>
-      )}
-
-      {isSettingsModalOpen && (
-        <SettingsModal
-          settings={settings}
-          onUpdateSettings={handleUpdateSettings}
-          initialTab={settingsInitialTab}
-          onClose={() => setIsSettingsModalOpen(false)}
-        />
-      )}
-
       {deleteConfirmJobs && (
         <DeleteConfirmModal
           jobs={deleteConfirmJobs}
@@ -1677,7 +1767,7 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
           onCopyUrl={handleCopyUrl}
           onRetry={handleRetry}
           onVerifyChecksum={handleVerifyChecksum}
-          onDelete={(jobs) => setDeleteConfirmJobs(jobs)}
+          onDelete={(jobsToDelete) => setDeleteConfirmJobs(jobsToDelete)}
           onReschedule={handleReschedule}
         />
       )}
@@ -1686,4 +1776,5 @@ function MainWindow({ urlParams }: { urlParams: URLSearchParams }) {
     </div>
   );
 }
+
 export default App;

@@ -1,123 +1,104 @@
-import React, { useState } from 'react';
-import type { CategoryKey } from '../types';
-import { CategoryChip } from './Icons';
+import React from 'react';
+import type { DownloadFilterKey, StatusFilterCounts } from '../types';
+import { ToriIcon, ToriLogo, type ToriIconName } from './Icons';
 
 interface SideBarProps {
-  currentCategory: CategoryKey;
-  onSelectCategory: (cat: CategoryKey) => void;
-  allCount: number;
-  unfCount: number;
-  finCount: number;
-  videoCount: number;
-  musicCount: number;
-  compressedCount: number;
-  programsCount: number;
-  documentsCount: number;
+  activeView: 'main' | 'settings';
+  currentFilter: DownloadFilterKey;
+  counts: StatusFilterCounts;
+  hasUpdateNotification: boolean;
+  onSelectFilter: (filter: DownloadFilterKey) => void;
+  onOpenSettings: () => void;
+  onOpenAbout: () => void;
+  onExit: () => void;
 }
+
+const FILTER_ITEMS: { key: DownloadFilterKey; label: string; icon: ToriIconName }[] = [
+  { key: 'all', label: 'All Downloads', icon: 'all' },
+  { key: 'run', label: 'Downloading', icon: 'run' },
+  { key: 'done', label: 'Completed', icon: 'done' },
+  { key: 'pause', label: 'Paused', icon: 'pause' },
+  { key: 'fail', label: 'Failed', icon: 'fail' },
+];
 
 export const SideBar: React.FC<SideBarProps> = React.memo(
   ({
-    currentCategory,
-    onSelectCategory,
-    allCount,
-    unfCount,
-    finCount,
-    videoCount,
-    musicCount,
-    compressedCount,
-    programsCount,
-    documentsCount,
+    activeView,
+    currentFilter,
+    counts,
+    hasUpdateNotification,
+    onSelectFilter,
+    onOpenSettings,
+    onOpenAbout,
+    onExit,
   }) => {
-    const [allExpanded, setAllExpanded] = useState(true);
-
-    const subCategories: { key: CategoryKey; label: string; count: number }[] = [
-      { key: 'Video', label: 'Video', count: videoCount },
-      { key: 'Music', label: 'Music', count: musicCount },
-      { key: 'Compressed', label: 'Compressed', count: compressedCount },
-      { key: 'Programs', label: 'Programs', count: programsCount },
-      { key: 'Documents', label: 'Documents', count: documentsCount },
-    ];
-
-    const topStatusCategories: { key: CategoryKey; label: string; count: number }[] = [
-      { key: 'unf', label: 'Unfinished', count: unfCount },
-      { key: 'fin', label: 'Finished', count: finCount },
-    ];
-
     return (
-      <aside id="side" aria-label="Download Categories">
-        <div
-          className={`si ${currentCategory === 'all' ? 'on' : ''}`}
-          data-cat="all"
-          onClick={() => onSelectCategory('all')}
-          role="treeitem"
-          aria-expanded={allExpanded}
-          aria-selected={currentCategory === 'all'}
-        >
-          <span className="sn">
-            <button
-              type="button"
-              className={`tch ${allExpanded ? 'open' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setAllExpanded((v) => !v);
-              }}
-              title={allExpanded ? 'Collapse Categories' : 'Expand Categories'}
-              aria-label={allExpanded ? 'Collapse Categories' : 'Expand Categories'}
-            >
-              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4.5 2.5L8 6 4.5 9.5" />
-              </svg>
-            </button>
-            <CategoryChip category="all" size={19} />
-            <span className="slbl">All Downloads</span>
-          </span>
-          <em>{allCount}</em>
+      <aside className="side" aria-label="Primary Navigation">
+        <div className="lg">
+          <ToriLogo size={136} variant="512" />
         </div>
 
-        {allExpanded && (
-          <div className="kids" role="group" aria-label="File Type Categories">
-            {subCategories.map(({ key, label, count }) => {
-              const isSelected = currentCategory === key;
-              return (
-                <div
-                  key={key}
-                  className={`si ${isSelected ? 'on' : ''}`}
-                  data-cat={key}
-                  onClick={() => onSelectCategory(key)}
-                  role="treeitem"
-                  aria-selected={isSelected}
-                >
-                  <span className="sn">
-                    <CategoryChip category={key} size={19} />
-                    <span className="slbl">{label}</span>
-                  </span>
-                  <em>{count}</em>
-                </div>
-              );
-            })}
-          </div>
-        )}
+        <nav className="snav-list" aria-label="Download Filters">
+          {FILTER_ITEMS.map(({ key, label, icon }) => {
+            const isSelected = activeView === 'main' && currentFilter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                className={`nv ${isSelected ? 'on' : ''}`}
+                data-filter={key}
+                aria-current={isSelected ? 'page' : undefined}
+                onClick={() => onSelectFilter(key)}
+              >
+                <ToriIcon name={icon} />
+                <span>{label}</span>
+                <em>{counts[key]}</em>
+              </button>
+            );
+          })}
+        </nav>
 
-        {topStatusCategories.map(({ key, label, count }) => {
-          const isSelected = currentCategory === key;
-          return (
-            <div
-              key={key}
-              className={`si ${isSelected ? 'on' : ''}`}
-              data-cat={key}
-              onClick={() => onSelectCategory(key)}
-              role="treeitem"
-              aria-selected={isSelected}
-            >
-              <span className="sn">
-                <span className="tch-spacer" aria-hidden="true" />
-                <CategoryChip category={key} size={19} />
-                <span className="slbl">{label}</span>
-              </span>
-              <em>{count}</em>
-            </div>
-          );
-        })}
+        <div className="sp" role="separator" />
+
+        <button
+          type="button"
+          className={`nv s ${activeView === 'settings' ? 'on' : ''}`}
+          data-nav="settings"
+          aria-current={activeView === 'settings' ? 'page' : undefined}
+          onClick={onOpenSettings}
+        >
+          <ToriIcon name="set" />
+          <span>Settings</span>
+          {hasUpdateNotification && <em className="dot" aria-label="Update available" />}
+        </button>
+
+        <button
+          type="button"
+          className="nv s"
+          data-nav="about"
+          onClick={onOpenAbout}
+        >
+          <ToriIcon name="inf" />
+          <span>About</span>
+          {hasUpdateNotification && <em className="dot" aria-label="Update available" />}
+        </button>
+
+        <button
+          type="button"
+          className="nv s"
+          data-nav="exit"
+          onClick={onExit}
+        >
+          <ToriIcon name="ex" />
+          <span>Exit</span>
+        </button>
+
+        <div className="tag">
+          Download Faster
+          <br />
+          Live Better
+          <i aria-hidden="true" />
+        </div>
       </aside>
     );
   }

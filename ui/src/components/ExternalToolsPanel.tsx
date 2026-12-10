@@ -290,15 +290,7 @@ export const ExternalToolsPanel: React.FC<ExternalToolsPanelProps> = ({ onFlash 
     <div data-testid="external-tools-panel">
       {/* Header & Status Card */}
       <div className="scard" style={{ paddingBottom: 14 }}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            padding: '12px 0 8px',
-          }}
-        >
+        <div className="et-head-row">
           <div>
             <h3
               id="ext-tools-heading"
@@ -369,14 +361,14 @@ export const ExternalToolsPanel: React.FC<ExternalToolsPanelProps> = ({ onFlash 
           role="region"
           aria-labelledby="ext-tools-heading"
         >
-          <table className="et-table" data-testid="external-tools-table">
+          <table className="et-table et-tools-table" data-testid="external-tools-table">
             <thead>
               <tr>
-                <th scope="col" style={{ width: '13%' }}>Tool</th>
-                <th scope="col" style={{ width: '21%' }}>Installed Version</th>
-                <th scope="col" style={{ width: '19%' }}>Latest Version</th>
-                <th scope="col" style={{ width: '19%' }}>Status</th>
-                <th scope="col" style={{ width: '28%', textAlign: 'right' }}>Actions</th>
+                <th scope="col" style={{ width: '14%' }}>Tool</th>
+                <th scope="col" style={{ width: '16%' }}>Installed Version</th>
+                <th scope="col" style={{ width: '16%' }}>Latest Version</th>
+                <th scope="col" style={{ width: '24%' }}>Status</th>
+                <th scope="col" style={{ width: '30%', textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -397,13 +389,13 @@ export const ExternalToolsPanel: React.FC<ExternalToolsPanelProps> = ({ onFlash 
                   const canRollbackRow = !activeOperation && tool.rollback_available;
                   return (
                     <tr key={tool.tool_id} data-tool-row={tool.tool_id}>
-                      <td>
+                      <td data-label="Tool">
                         <div className="et-cell-ellipsis" title={`${tool.display_name} (${tool.source})`}>
                           <strong style={{ fontWeight: 600 }}>{tool.display_name}</strong>
                         </div>
                         <div className="et-sub-tag">{tool.source}</div>
                       </td>
-                      <td>
+                      <td data-label="Installed">
                         <div
                           className="et-cell-ellipsis et-mono"
                           title={tool.installed_version || 'Not detected'}
@@ -412,7 +404,7 @@ export const ExternalToolsPanel: React.FC<ExternalToolsPanelProps> = ({ onFlash 
                           {tool.installed_version || 'Not detected'}
                         </div>
                       </td>
-                      <td>
+                      <td data-label="Latest">
                         <div
                           className="et-cell-ellipsis et-mono"
                           title={tool.available_version || tool.installed_version || 'Not checked'}
@@ -421,7 +413,7 @@ export const ExternalToolsPanel: React.FC<ExternalToolsPanelProps> = ({ onFlash 
                           {tool.available_version || '—'}
                         </div>
                       </td>
-                      <td>
+                      <td data-label="Status">
                         <span
                           className={`et-badge et-tone-${meta.tone}`}
                           title={tool.last_error || meta.label}
@@ -430,7 +422,7 @@ export const ExternalToolsPanel: React.FC<ExternalToolsPanelProps> = ({ onFlash 
                           {meta.label}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Actions">
                         <div className="et-row-actions">
                           {canUpdateRow && (
                             <button

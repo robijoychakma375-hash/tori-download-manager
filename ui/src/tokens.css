@@ -1,149 +1,71 @@
-/* Tori design tokens. Light = :root, Dark = [data-theme="dark"] */
+/* Tori red neon design tokens (single dark theme only) */
 :root {
-  color-scheme: light;
-  --win: #f5f5f8;
-  --panel: #fff;
-  --surface-sub: #efeff4;
-  --pline: rgba(0, 0, 0, 0.08);
-  --tb1: rgba(252, 252, 254, 0.94);
-  --tb2: rgba(243, 243, 247, 0.94);
-  --tbl: rgba(0, 0, 0, 0.13);
-  --txt: #1d1d1f;
-  --mut: #636369;
-  --ttl: #3a3a3c;
-  --blue: var(--a2);
-  --link: var(--a2);
-  --green: #15803d;
-  --ok-bg: rgba(21, 128, 61, 0.1);
-  --ok-border: rgba(21, 128, 61, 0.28);
-  --warn: #b45309;
-  --warn-bg: rgba(245, 158, 11, 0.12);
-  --warn-border: rgba(180, 83, 9, 0.32);
-  --bar: var(--a3);
-  --seg: var(--a3);
-  --field: #fff;
-  --fline: rgba(0, 0, 0, 0.22);
-  --b1: #fff;
-  --b2: #f7f7f9;
-  --bline: rgba(0, 0, 0, 0.16);
-  --sel: var(--a4);
-  --alt: rgba(0, 0, 0, 0.022);
-  --row: #fff;
-  --side: rgba(236, 236, 243, 0.88);
-  --bad: #c81e1e;
-  --bad-bg: rgba(200, 30, 30, 0.09);
-  --bad-border: rgba(200, 30, 30, 0.3);
-  --desk: #c9c7f2;
-}
-
-[data-theme="dark"] {
   color-scheme: dark;
-  --win: #232326;
-  --panel: #2b2b30;
-  --surface-sub: #1f1f24;
-  --pline: rgba(255, 255, 255, 0.09);
-  --tb1: rgba(54, 54, 60, 0.96);
-  --tb2: rgba(45, 45, 50, 0.96);
-  --tbl: rgba(0, 0, 0, 0.5);
-  --txt: #f2f2f4;
-  --mut: #a4a4ad;
-  --ttl: #e5e5e7;
-  --blue: var(--at);
-  --link: var(--at);
-  --green: #4ade80;
-  --ok-bg: rgba(74, 222, 128, 0.14);
-  --ok-border: rgba(74, 222, 128, 0.32);
-  --warn: #fbbf24;
-  --warn-bg: rgba(251, 191, 36, 0.13);
-  --warn-border: rgba(251, 191, 36, 0.34);
-  --bar: var(--ab);
-  --seg: var(--ab);
-  --field: #1c1c1f;
-  --fline: rgba(255, 255, 255, 0.18);
-  --b1: #4a4a50;
-  --b2: #3e3e43;
-  --bline: rgba(255, 255, 255, 0.15);
-  --sel: var(--a3);
-  --alt: rgba(255, 255, 255, 0.03);
-  --row: #1e1e21;
-  --side: rgba(37, 37, 42, 0.92);
-  --bad: #ff7b7b;
-  --bad-bg: rgba(255, 107, 107, 0.14);
-  --bad-border: rgba(255, 107, 107, 0.35);
-  --desk: #0d0d14;
-}
 
-:root {
-  --accent: var(--a3);
-  --accent-2: var(--a2);
-  --accent-grad: linear-gradient(var(--a1), var(--a2));
-  --radius-window: 8px;
-  --radius-ctl: 5px;
-  --radius-row: 5px;
-  --font: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
-}
+  /* Core design-pack tokens */
+  --bg: #0a0710;
+  --panel: #140d14;
+  --surface: rgba(255, 255, 255, 0.03);
+  --line: rgba(255, 255, 255, 0.08);
+  --text: #f5f5f7;
+  --muted: #9b97a4;
+  --red-1: #ff3b5c;
+  --red-2: #e11d48;
+  --green: #22c55e;
+  --purple: #a855f7;
+  --pink: #f43f9e;
+  --blue: #38bdf8;
+  --accent-grad: linear-gradient(90deg, var(--red-1), var(--red-2));
+  --accent-grad-v: linear-gradient(var(--red-1), var(--red-2));
+  --radius-window: 12px;
+  --radius-card: 16px;
+  --radius-row: 10px;
+  --radius-pill: 999px;
+  --radius-btn: 7px;
+  --font: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
 
-/* Accent themes: set <html data-accent="ocean|emerald|rose">. Default = indigo. */
-:root {
-  --a1: #7679ff;
-  --a2: #4f46e5;
-  --a3: #6366f1;
-  --a4: #5b5ef0;
-  --a5: #a78bfa;
-  --a7: #4338ca;
-  --ab: #818cf8;
-  --at: #a5a8ff;
-  --ar: 99 102 241;
-  --w1: #8b8cff;
-  --wb: #6d6ee8;
-  --w1d: #2c2a72;
-  --wbd: #0b0b12;
-}
-
-[data-accent="ocean"] {
-  --a1: #4fb3ff;
-  --a2: #0a6fd8;
-  --a3: #0a84ff;
-  --a4: #2f8cf5;
-  --a5: #67e8f9;
-  --a7: #075bb5;
-  --ab: #4fb3ff;
-  --at: #8fcbff;
-  --ar: 10 132 255;
-  --w1: #6fc3ff;
-  --wb: #3a7bd5;
-  --w1d: #0f3b6e;
-  --wbd: #050d1a;
-}
-
-[data-accent="emerald"] {
-  --a1: #34d399;
-  --a2: #059669;
-  --a3: #10b981;
-  --a4: #22b57e;
-  --a5: #86efac;
-  --a7: #047857;
-  --ab: #34d399;
-  --at: #6ee7b7;
-  --ar: 16 185 129;
-  --w1: #6ee7b7;
-  --wb: #2fa37a;
-  --w1d: #0c4a3a;
-  --wbd: #04120d;
-}
-
-[data-accent="rose"] {
-  --a1: #ff7ab0;
-  --a2: #e11d63;
-  --a3: #f43f78;
-  --a4: #ee4f86;
-  --a5: #fdba74;
+  /* Semantic aliases for shared V2 dialogs and backend-wired panels */
+  --win: #0c080d;
+  --surface-sub: rgba(255, 255, 255, 0.04);
+  --pline: rgba(255, 255, 255, 0.08);
+  --tb1: #150b14;
+  --tb2: #0a070c;
+  --tbl: rgba(255, 255, 255, 0.08);
+  --txt: #f5f5f7;
+  --mut: #9b97a4;
+  --ttl: #f5f5f7;
+  --a1: #ff3b5c;
+  --a2: #e11d48;
+  --a3: #ff3b5c;
+  --a4: #e11d48;
+  --a5: #f43f9e;
   --a7: #be123c;
-  --ab: #ff7ab0;
-  --at: #ffa3c2;
-  --ar: 244 63 120;
-  --w1: #ff9ac0;
-  --wb: #e8618c;
-  --w1d: #5a1233;
-  --wbd: #14050b;
+  --ab: #ff3b5c;
+  --at: #ff9db0;
+  --ar: 255 59 92;
+  --accent: #ff3b5c;
+  --accent-2: #e11d48;
+  --link: #ff3b5c;
+  --ok-bg: rgba(34, 197, 94, 0.14);
+  --ok-border: rgba(34, 197, 94, 0.35);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.12);
+  --warn-border: rgba(251, 191, 36, 0.34);
+  --bad: #f43f9e;
+  --bad-bg: rgba(244, 63, 158, 0.14);
+  --bad-border: rgba(244, 63, 158, 0.4);
+  --bar: #ff3b5c;
+  --seg: #ff3b5c;
+  --field: rgba(255, 255, 255, 0.06);
+  --fline: rgba(255, 255, 255, 0.08);
+  --b1: rgba(255, 255, 255, 0.08);
+  --b2: rgba(255, 255, 255, 0.05);
+  --bline: rgba(255, 255, 255, 0.08);
+  --sel: #ff3b5c;
+  --alt: rgba(255, 255, 255, 0.025);
+  --row: rgba(255, 255, 255, 0.02);
+  --side: #0e080f;
+  --radius-ctl: 7px;
+  --pop-border: rgba(255, 70, 100, 0.35);
+  --win-border: rgba(255, 70, 100, 0.28);
 }

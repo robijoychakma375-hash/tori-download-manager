@@ -6,9 +6,11 @@
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +41,37 @@ pub struct DashTrackCheckpoint {
     pub total_segments: usize,
     pub completed_segments: Vec<u64>,
     pub total_downloaded_bytes: u64,
+}
+
+impl DashTrackCheckpoint {
+    pub fn load_and_reconcile(cp_path: &Path, part_path: &Path) -> Self {
+        if !cp_path.is_file() || !part_path.is_file() {
+            return Self::default();
+        }
+        let Ok(raw) = std::fs::read(cp_path) else {
+            return Self::default();
+        };
+        let Ok(cp) = serde_json::from_slice::<Self>(&raw) else {
+            return Self::default();
+        };
+        let phys_len = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+        if phys_len < cp.total_downloaded_bytes {
+            return Self::default();
+        }
+        cp
+    }
+
+    pub fn save_atomic(&self, cp_path: &Path) -> Result<(), V2Error> {
+        if let Some(parent) = cp_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = cp_path.with_extension("dash.cp.tmp");
+        let bytes = serde_json::to_vec(self)
+            .map_err(|e| V2Error::DatabasePersistence(e.to_string()))?;
+        std::fs::write(&tmp, bytes).map_err(|e| V2Error::DatabasePersistence(e.to_string()))?;
+        std::fs::rename(&tmp, cp_path).map_err(|e| V2Error::DatabasePersistence(e.to_string()))?;
+        Ok(())
+    }
 }
 
 /// MPEG-DASH static transfer coordinator.
@@ -223,34 +256,74 @@ impl DashTransferCoordinator {
         staging_output_path: &Path,
         checkpoint: &Arc<Mutex<DashTrackCheckpoint>>,
         cancel_token: &CancellationToken,
+        on_progress: F,
+    ) -> Result<u64, V2Error>
+    where
+        F: FnMut(u64, usize, usize) + Send + 'static,
+    {
+        self.download_track_with_checkpoint(
+            segments,
+            staging_output_path,
+            checkpoint,
+            None,
+            cancel_token,
+            on_progress,
+        )
+        .await
+    }
+
+    /// Downloads DASH track segments with optional durable sidecar checkpoint persistence.
+    pub async fn download_track_with_checkpoint<F>(
+        &self,
+        segments: &[ResolvedDashSegment],
+        staging_output_path: &Path,
+        checkpoint: &Arc<Mutex<DashTrackCheckpoint>>,
+        checkpoint_file: Option<&Path>,
+        cancel_token: &CancellationToken,
         mut on_progress: F,
     ) -> Result<u64, V2Error>
     where
         F: FnMut(u64, usize, usize) + Send + 'static,
     {
         let sem = Arc::new(Semaphore::new(self.max_concurrency));
-        let total_downloaded = Arc::new(AtomicU64::new(0));
-        let completed_count = Arc::new(AtomicUsize::new(0));
-
-        let completed_nums: Vec<u64> = {
-            let cp = checkpoint.lock().await;
-            cp.completed_segments.clone()
-        };
 
         if let Some(parent) = staging_output_path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
 
         #[allow(clippy::suspicious_open_options)]
-        let out_file = Arc::new(Mutex::new(
-            tokio::fs::OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .open(staging_output_path)
-                .await
-                .map_err(|e| V2Error::InvalidDestinationPath(e.to_string()))?,
-        ));
+        let mut raw_file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(staging_output_path)
+            .await
+            .map_err(|e| V2Error::InvalidDestinationPath(e.to_string()))?;
+
+        let (mut completed_nums, initial_bytes) = {
+            let mut cp = checkpoint.lock().await;
+            let phys_len = raw_file.metadata().await.map(|m| m.len()).unwrap_or(0);
+            if !cp.completed_segments.is_empty() && phys_len >= cp.total_downloaded_bytes {
+                (cp.completed_segments.clone(), cp.total_downloaded_bytes)
+            } else {
+                cp.completed_segments.clear();
+                cp.total_downloaded_bytes = 0;
+                (Vec::new(), 0)
+            }
+        };
+
+        raw_file
+            .set_len(initial_bytes)
+            .await
+            .map_err(|e| V2Error::TransferError(format!("Failed preparing DASH part file: {}", e)))?;
+        raw_file
+            .seek(SeekFrom::Start(initial_bytes))
+            .await
+            .map_err(|e| V2Error::TransferError(format!("Failed seeking DASH part file: {}", e)))?;
+
+        let out_file = Arc::new(Mutex::new(raw_file));
+        let total_downloaded = Arc::new(AtomicU64::new(initial_bytes));
+        let completed_count = Arc::new(AtomicUsize::new(0));
 
         for seg in segments {
             if cancel_token.is_cancelled() {
@@ -262,14 +335,12 @@ impl DashTransferCoordinator {
                 continue;
             }
 
-            // Validate segment URL against SSRF policy
             validate_url_with_policy(&seg.url, self.security_policy).await?;
 
-            let _permit = sem
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| V2Error::TransferCancelled)?;
+            let _permit = tokio::select! {
+                _ = cancel_token.cancelled() => return Err(V2Error::TransferCancelled),
+                res = sem.clone().acquire_owned() => res.map_err(|_| V2Error::TransferCancelled)?,
+            };
 
             let client = self.client.clone();
             let seg_url = seg.url.clone();
@@ -281,12 +352,18 @@ impl DashTransferCoordinator {
                     return Err(V2Error::TransferCancelled);
                 }
 
-                let req = client.get(&seg_url);
-                match req.send().await {
+                let send_res = tokio::select! {
+                    _ = cancel_token.cancelled() => return Err(V2Error::TransferCancelled),
+                    res = client.get(&seg_url).send() => res,
+                };
+                match send_res {
                     Ok(resp) if resp.status().is_success() => {
-                        let data = resp.bytes().await.map_err(|e| {
-                            V2Error::TransferError(format!("Failed to read segment body: {}", e))
-                        })?;
+                        let data = tokio::select! {
+                            _ = cancel_token.cancelled() => return Err(V2Error::TransferCancelled),
+                            res = resp.bytes() => res.map_err(|e| {
+                                V2Error::TransferError(format!("Failed to read segment body: {}", e))
+                            })?,
+                        };
                         break data;
                     }
                     Ok(resp) => {
@@ -304,6 +381,9 @@ impl DashTransferCoordinator {
                         )));
                     }
                     Err(e) => {
+                        if cancel_token.is_cancelled() {
+                            return Err(V2Error::TransferCancelled);
+                        }
                         if retries < max_retries {
                             retries += 1;
                             let backoff = compute_backoff(retries, 500, 5000, None);
@@ -320,7 +400,6 @@ impl DashTransferCoordinator {
 
             let seg_len = bytes.len() as u64;
             {
-                use tokio::io::AsyncWriteExt;
                 let mut guard = out_file.lock().await;
                 guard.write_all(&bytes).await.map_err(|e| {
                     V2Error::TransferError(format!("Failed to write DASH segment: {}", e))
@@ -328,18 +407,30 @@ impl DashTransferCoordinator {
                 guard.flush().await.map_err(|e| {
                     V2Error::TransferError(format!("Failed to flush DASH segment: {}", e))
                 })?;
+                guard.sync_data().await.map_err(|e| {
+                    V2Error::TransferError(format!("Failed to sync DASH segment: {}", e))
+                })?;
             }
 
             let new_tot = total_downloaded.fetch_add(seg_len, Ordering::SeqCst) + seg_len;
             let current_comp = completed_count.fetch_add(1, Ordering::SeqCst) + 1;
+            completed_nums.push(seg.segment_number);
 
             {
                 let mut cp = checkpoint.lock().await;
+                cp.total_segments = segments.len();
                 cp.completed_segments.push(seg.segment_number);
                 cp.total_downloaded_bytes = new_tot;
+                if let Some(cp_path) = checkpoint_file {
+                    cp.save_atomic(cp_path)?;
+                }
             }
 
             on_progress(new_tot, current_comp, segments.len());
+        }
+
+        if let Some(cp_path) = checkpoint_file {
+            let _ = std::fs::remove_file(cp_path);
         }
 
         Ok(total_downloaded.load(Ordering::SeqCst))

@@ -1,18 +1,17 @@
-/* Gate 38.4 — Add New Download V2 Compact Windows Desktop Dialog Styles */
-/* Uses canonical TORI tokens.css exclusively (zero hardcoded dark-only colors, zero backdrop blur). */
+/* Compact Windows Desktop Dialog Styles — single Red Neon Dark theme (zero backdrop blur) */
 
 dialog.addv2-dialog {
   padding: 0;
-  border: 1px solid var(--bline);
-  border-radius: var(--radius-window, 8px);
-  background: var(--win);
+  border: 1px solid var(--pop-border);
+  border-radius: var(--radius-window, 12px);
+  background: var(--panel);
   color: var(--txt);
   width: min(660px, calc(100vw - 32px));
   max-width: calc(100vw - 32px);
   max-height: min(620px, calc(100vh - 32px));
   margin: auto;
   overflow: hidden;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 0 0 1px #000, 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 40px rgba(255, 45, 85, 0.16);
   font-family: var(--font);
   font-size: 13px;
 }
@@ -27,13 +26,9 @@ dialog.addv2-dialog:modal {
 }
 
 dialog.addv2-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.36);
+  background: rgba(0, 0, 0, 0.55);
   overflow: hidden;
   overscroll-behavior: contain;
-}
-
-[data-theme="dark"] dialog.addv2-dialog {
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) inset, 0 20px 56px rgba(0, 0, 0, 0.65);
 }
 
 /* Header */
@@ -56,13 +51,10 @@ dialog.addv2-dialog::backdrop {
 }
 
 .addv2-brand-dot {
-  width: 16px;
-  height: 16px;
-  border-radius: 5px;
-  background: var(--accent-grad);
+  width: 20px;
+  height: 20px;
   display: inline-grid;
   place-items: center;
-  color: #fff;
   flex: none;
 }
 

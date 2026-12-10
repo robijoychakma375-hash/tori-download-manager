@@ -180,6 +180,7 @@ fn test_comp_06_08_browser_origins_matrix() {
 
 #[tokio::test]
 async fn test_comp_09_10_direct_http_v2_taskplan_persistence() {
+    std::env::set_var("TORI_ALLOW_LOOPBACK", "1");
     let (mock_port, mock_cancel) = spawn_mock_download_server().await;
 
     let temp_dir = tempdir().unwrap();
@@ -190,6 +191,32 @@ async fn test_comp_09_10_direct_http_v2_taskplan_persistence() {
     let dest_dir = temp_dir.path().join("downloads");
     std::fs::create_dir_all(&dest_dir).unwrap();
 
+    // Deterministic queued-stage baseline: before start_download(), TaskPlan rests in Queued.
+    let queued_url = format!("http://127.0.0.1:{}/queued_only.bin", mock_port);
+    let (queued_job, queued_existed) = manager
+        .create_or_coalesce_download_to_destination(
+            &queued_url,
+            dest_dir.to_str(),
+            tdm_core::Priority::Normal,
+            None,
+            None,
+            None,
+            None,
+            Some("queued_only.bin"),
+        )
+        .await
+        .expect("create_or_coalesce_download_to_destination failed");
+    assert!(!queued_existed);
+    assert_eq!(queued_job.state, tdm_core::JobState::Queued);
+    let queued_v2 = db
+        .get_task_v2(&queued_job.id)
+        .unwrap()
+        .expect("Queued V2 Task must be persisted");
+    assert_eq!(queued_v2.stage, tdm_core::v2::TaskStage::Queued);
+    assert!(queued_v2.plan.is_some());
+
+    // Companion "start_download" both creates the TaskPlan and starts the download
+    // (transitioning synchronously to Downloading before spawning async execution).
     let download_url = format!("http://127.0.0.1:{}/installer.exe", mock_port);
     let msg = NativeMessage {
         action: "start_download".to_string(),
@@ -205,12 +232,23 @@ async fn test_comp_09_10_direct_http_v2_taskplan_persistence() {
     assert!(resp.job_id.is_some());
     let job_id = resp.job_id.unwrap();
 
-    // Verify V2 TaskPlan in SQLite
+    // Verify V2 TaskPlan persistence and valid post-start lifecycle stage in SQLite.
     let task_v2 = db
         .get_task_v2(&job_id)
         .unwrap()
         .expect("V2 Task must be persisted");
-    assert_eq!(task_v2.stage, tdm_core::v2::TaskStage::Queued);
+    assert!(
+        matches!(
+            task_v2.stage,
+            tdm_core::v2::TaskStage::Queued
+                | tdm_core::v2::TaskStage::Downloading
+                | tdm_core::v2::TaskStage::Verifying
+                | tdm_core::v2::TaskStage::Finalizing
+                | tdm_core::v2::TaskStage::Completed
+        ),
+        "Unexpected V2 stage immediately after start_download handoff: {:?}",
+        task_v2.stage
+    );
     assert!(task_v2.plan.is_some());
 
     let plan = task_v2.plan.unwrap();
@@ -221,6 +259,38 @@ async fn test_comp_09_10_direct_http_v2_taskplan_persistence() {
     );
     assert_eq!(plan.output_plan().final_filename, "installer.exe");
     assert_eq!(plan.output_plan().destination_root, dest_dir);
+
+    // Deterministically await completion from the local loopback server.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut final_stage = task_v2.stage;
+    while std::time::Instant::now() < deadline {
+        let cur = db
+            .get_task_v2(&job_id)
+            .unwrap()
+            .expect("V2 Task disappeared during transfer");
+        final_stage = cur.stage;
+        if final_stage == tdm_core::v2::TaskStage::Completed {
+            break;
+        }
+        assert!(
+            !matches!(
+                final_stage,
+                tdm_core::v2::TaskStage::Failed | tdm_core::v2::TaskStage::Canceled
+            ),
+            "Loopback start_download unexpectedly ended in {:?}",
+            final_stage
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        final_stage,
+        tdm_core::v2::TaskStage::Completed,
+        "Started companion download must reach Completed cleanly"
+    );
+    let downloaded = std::fs::read(dest_dir.join("installer.exe"))
+        .expect("Completed companion download must exist at destination_root");
+    assert_eq!(downloaded.len(), 2048);
+    assert!(downloaded.iter().all(|&b| b == 0x42));
 
     mock_cancel.cancel();
 }

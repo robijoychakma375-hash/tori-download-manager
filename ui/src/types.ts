@@ -99,25 +99,14 @@ export interface PendingPlaylistRequest {
   url: string;
 }
 
-export type CategoryKey =
-  | 'all'
-  | 'unf'
-  | 'fin'
-  | 'Video'
-  | 'Music'
-  | 'Compressed'
-  | 'Programs'
-  | 'Documents';
+export type DownloadFilterKey = 'all' | 'run' | 'done' | 'pause' | 'fail';
 
-export interface CategoryCounts {
+export interface StatusFilterCounts {
   all: number;
-  unf: number;
-  fin: number;
-  Video: number;
-  Music: number;
-  Compressed: number;
-  Programs: number;
-  Documents: number;
+  run: number;
+  done: number;
+  pause: number;
+  fail: number;
 }
 
 export type SortField = 'filename' | 'size' | 'status' | 'eta' | 'speed' | 'date';
@@ -144,10 +133,10 @@ export interface AppSettings {
   port?: number;
   key?: string;
   cap?: boolean;
-  theme: 'light' | 'dark' | 'system';
-  accent?: 'indigo' | 'ocean' | 'emerald' | 'rose';
-  motion: boolean;
-  details?: boolean;
+  showSpeedGraph?: boolean;
+  compactRows?: boolean;
+  lowResourceMode?: boolean;
+  ultraFast?: boolean;
   showDownloadPopup?: 'always' | 'on_start' | 'never';
   alwaysOnTop?: boolean;
   closeToTray?: boolean;

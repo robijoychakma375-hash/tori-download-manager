@@ -4,22 +4,18 @@ import { createSyntheticV2IpcClient } from '../test/syntheticV2Fixtures';
 
 export interface Gate38_4VisualQaHarnessProps {
   scene: string;
-  theme: 'dark' | 'light';
 }
 
 /**
  * Strictly DEV-only privacy-safe visual QA harness mounting the REAL `AddDownloadV2`
- * component with synthetic non-personal fixtures for Phase 23 screenshot verification.
+ * component with synthetic non-personal fixtures for visual QA verification.
  */
 export const Gate38_4VisualQaHarness: React.FC<Gate38_4VisualQaHarnessProps> = ({
   scene,
-  theme,
 }) => {
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.dataset.accent = 'indigo';
-    document.documentElement.style.backgroundColor = theme === 'dark' ? '#232326' : '#f5f5f8';
-  }, [theme]);
+    document.documentElement.style.backgroundColor = '#0a0710';
+  }, []);
 
   const { initialUrl, client, defaultAdvancedOpen, initialTab, initialAudioProfile } = useMemo(() => {
     switch (scene) {

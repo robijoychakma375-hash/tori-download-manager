@@ -1,4 +1,38 @@
-﻿# TORI Download Manager â€” Release Notes
+﻿# TORI Download Manager — Release Notes
+
+## TORI Download Manager v2.0.0 (Stable)
+
+**Release Name:** TORI Download Manager V2.0.0 Stable
+**Build Date:** 2026-12-11
+**Target Platform:** Windows 10 / Windows 11 (x64 `x86_64` NSIS Installer)
+**Desktop Version:** `2.0.0`
+**Compatible Browser Companion:** TORI Browser Companion `v1.0.11` (Firefox signed `.xpi` and Chrome/Edge MV3 `.zip`)
+**External Tools Trust:** Stage 1 Dual-Key Trust (`CDC23D8CC8DA5397` + `C3FD6626A3718E63`) with live manifest revision 2 and bundled FFmpeg / FFprobe / yt-dlp fallback
+
+---
+
+### What's New in V2.0.0
+
+#### 1. TORI Download System V2 Engine & Crash-Proof Pause/Resume
+- **Download System V2 Core:** Unified TaskPlanner, structured media discovery, bounded TransferEngine V2, and supervised FFmpeg/FFprobe muxing across direct HTTP, HLS, DASH, and torrent transfers.
+- **Pause, Resume & Checkpoint Integrity:** Distinguishes user pause, cancellation, and transient network failures; flushes verified completed chunk boundaries before settling to `Paused` and resumes from verified disk checkpoints.
+- **Content-Range & Validator Safety:** Preserves strict `Range: bytes=0-0`, `206 Content-Range`, `ETag`/`Last-Modified`, and HTTP 416 guards with safe single-stream fallback and `.tdm-part` isolation.
+
+#### 2. Red Neon Dark Single-Theme UI & Clean First-Run Experience
+- **Single Red Neon Dark Theme:** Completely replaces legacy Dark/Light theme switchers with TORI's exclusive Red Neon Dark desktop design, custom window chrome, responsive External Tools panel, and original TORI logo assets.
+- **Clean-Install Default Downloads Directory:** Automatically resolves the active Windows user's real `Downloads` folder on first launch and repairs legacy placeholder paths without clobbering custom settings.
+- **Additive SQLite Upgrade Migration:** Preserves existing `v1.0.x` downloads, chunk checkpoints, partial `.tdm-part` payloads, and settings via `VACUUM INTO` safety backups and transactional SQLite WAL migrations.
+
+#### 3. Clean Windows Compatibility, Process Guard & Browser Ecosystem
+- **Zero-Redistributable Static MSVC CRT Linkage:** Statically links VC++ runtime dependencies (`+crt-static`) on Windows x64 release executables so fresh Windows 10/11 installations run without preinstalled Visual C++ Redistributables.
+- **Fail-Closed Win32 Process Guard (`tdm-process-guard.exe`):** Safely manages application shutdown during upgrades and uninstalls with executable-path, file-identity, user SID, creation-time, and reparse-point verification.
+- **Browser Companion `v1.0.11` & Multi-Browser Native Messaging:** Full IPC/HTTP compatibility and Native Messaging registration across Microsoft Edge, Google Chrome, and Mozilla Firefox.
+
+#### 4. Authenticode & Updater Security Disclosure
+- **Windows Authenticode (`NotSigned`):** This release installer is intentionally distributed **without** a commercial Authenticode signature. Windows SmartScreen may display an Unknown Publisher warning ("More info" -> "Run anyway").
+- **Tauri Ed25519 Auto-Updater (`CDC23D8CC8DA5397`):** In-app updates remain unconditionally verified by Tauri Ed25519 Minisign cryptography before installation.
+
+---
 
 ## TORI Download Manager v1.0.1
 

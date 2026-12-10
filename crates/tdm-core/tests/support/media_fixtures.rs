@@ -5,38 +5,59 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tdm_core::tools::{global_tool_coordinator, resolve_global_tool_path, ToolId};
 use tracing::info;
 
-/// Locates the bundled FFmpeg executable in the workspace.
-pub fn find_bundled_ffmpeg() -> PathBuf {
+fn find_test_media_tool(tool: ToolId, explicit_env_var: &str) -> PathBuf {
+    let exe_name = tool.exe_name();
+
+    if let Some(dir_os) = std::env::var_os("TORI_TEST_TOOLS_DIR") {
+        let dir = PathBuf::from(dir_os);
+        if dir.is_dir() {
+            global_tool_coordinator().set_bundled_override_dir(Some(dir.clone()));
+            for cand in [dir.join(exe_name), dir.join("bin").join(exe_name)] {
+                if cand.exists() && cand.is_file() {
+                    return cand;
+                }
+            }
+        }
+    }
+
+    if let Some(explicit_os) = std::env::var_os(explicit_env_var) {
+        let p = PathBuf::from(explicit_os);
+        if p.exists() && p.is_file() {
+            return p;
+        }
+    }
+
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // Try relative to workspace root (two levels up from crates/tdm-core)
     let candidate = manifest_dir
         .parent()
         .and_then(|p| p.parent())
-        .map(|root| root.join("resources").join("bin").join("ffmpeg.exe"))
-        .unwrap_or_else(|| PathBuf::from("resources/bin/ffmpeg.exe"));
+        .map(|root| root.join("resources").join("bin").join(exe_name))
+        .unwrap_or_else(|| PathBuf::from("resources/bin").join(exe_name));
 
-    if candidate.exists() {
+    if candidate.exists() && candidate.is_file() {
         return candidate;
     }
-    // Fallback to local resources/bin/ffmpeg.exe
-    PathBuf::from("resources/bin/ffmpeg.exe")
+
+    if let Some(resolved) = resolve_global_tool_path(tool) {
+        if resolved.exists() && resolved.is_file() {
+            return resolved;
+        }
+    }
+
+    PathBuf::from("resources/bin").join(exe_name)
 }
 
-/// Locates the bundled FFprobe executable in the workspace.
-pub fn find_bundled_ffprobe() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let candidate = manifest_dir
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|root| root.join("resources").join("bin").join("ffprobe.exe"))
-        .unwrap_or_else(|| PathBuf::from("resources/bin/ffprobe.exe"));
+/// Locates the bundled or configured FFmpeg executable for isolated E2E tests.
+pub fn find_bundled_ffmpeg() -> PathBuf {
+    find_test_media_tool(ToolId::Ffmpeg, "TORI_TEST_FFMPEG_PATH")
+}
 
-    if candidate.exists() {
-        return candidate;
-    }
-    PathBuf::from("resources/bin/ffprobe.exe")
+/// Locates the bundled or configured FFprobe executable for isolated E2E tests.
+pub fn find_bundled_ffprobe() -> PathBuf {
+    find_test_media_tool(ToolId::Ffprobe, "TORI_TEST_FFPROBE_PATH")
 }
 
 /// Generates a 2-second synthetic H.264 video clip (without audio).

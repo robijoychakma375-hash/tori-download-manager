@@ -421,14 +421,29 @@ pub async fn open_folder(path: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn get_default_download_dir(state: State<'_, AppState>) -> Result<String, String> {
-    if let Some(dir) = state.manager.default_download_dir() {
-        if !dir.trim().is_empty() {
-            return Ok(dir);
+pub fn resolve_default_download_dir_for_manager(
+    manager: &tdm_core::DownloadManager,
+) -> Result<String, String> {
+    let sys_dir = tdm_core::DownloadManager::try_get_system_download_dir().ok();
+    let is_isolated = crate::isolation::IsolationConfig::is_env_active();
+    if let Some(dir) = manager.default_download_dir() {
+        let trimmed = dir.trim();
+        if !tdm_core::DownloadManager::should_ignore_persisted_download_dir(
+            trimmed,
+            sys_dir.as_deref(),
+            is_isolated,
+        ) {
+            return Ok(trimmed.to_string());
         }
     }
-    Ok(get_default_download_path().to_string_lossy().to_string())
+    tdm_core::DownloadManager::try_get_system_download_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_default_download_dir(state: State<'_, AppState>) -> Result<String, String> {
+    resolve_default_download_dir_for_manager(&state.manager)
 }
 
 #[tauri::command]
@@ -716,10 +731,16 @@ pub fn apply_settings_to_manager(
     }
     if let Some(dir) = settings.get("dir").and_then(|v| v.as_str()) {
         let trimmed = dir.trim();
-        if !trimmed.is_empty()
-            && tdm_core::DownloadManager::validate_destination_path(trimmed).is_ok()
-        {
+        let sys_dir = tdm_core::DownloadManager::try_get_system_download_dir().ok();
+        let is_isolated = crate::isolation::IsolationConfig::is_env_active();
+        if !tdm_core::DownloadManager::should_ignore_persisted_download_dir(
+            trimmed,
+            sys_dir.as_deref(),
+            is_isolated,
+        ) {
             manager.set_default_download_dir(Some(trimmed.to_string()));
+        } else {
+            manager.set_default_download_dir(None);
         }
     }
     if let Some(sort) = settings.get("sort").and_then(|v| v.as_bool()) {
@@ -898,24 +919,12 @@ pub async fn open_progress_window_internal(
     let create_lock = PROGRESS_WINDOW_CREATE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
     let _guard = create_lock.lock().await;
 
-    let mut initial_theme: Option<String> = None;
-    let mut initial_accent: Option<String> = None;
     let mut popup_mode = "always".to_string();
 
     if let Ok(Some(saved)) = manager.database().get_setting("app_settings") {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&saved) {
             if let Some(mode) = val.get("showDownloadPopup").and_then(|v| v.as_str()) {
                 popup_mode = mode.to_string();
-            }
-            if let Some(t) = val.get("theme").and_then(|v| v.as_str()) {
-                if matches!(t, "light" | "dark" | "system") {
-                    initial_theme = Some(t.to_string());
-                }
-            }
-            if let Some(a) = val.get("accent").and_then(|v| v.as_str()) {
-                if matches!(a, "indigo" | "ocean" | "emerald" | "rose") {
-                    initial_accent = Some(a.to_string());
-                }
             }
         }
     }
@@ -980,16 +989,10 @@ pub async fn open_progress_window_internal(
         .filter(|k| k.starts_with("progress_"))
         .count();
 
-    let mut url = format!(
+    let url = format!(
         "index.html?window=toast&id={}",
         url_encode_query_component(id)
     );
-    if let Some(t) = initial_theme {
-        url.push_str(&format!("&theme={}", t));
-    }
-    if let Some(a) = initial_accent {
-        url.push_str(&format!("&accent={}", a));
-    }
 
     let initial_pct = match job.total_bytes {
         Some(tot) if tot > 0 => ((job.downloaded_bytes as f64 / tot as f64) * 100.0)
@@ -1003,8 +1006,8 @@ pub async fn open_progress_window_internal(
         _ => format!("{}% {}", initial_pct, job.filename),
     };
 
-    let initial_width = 460.0;
-    let initial_height = 382.0;
+    let initial_width = 480.0;
+    let initial_height = 415.0;
 
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App(url.into()))
@@ -1406,16 +1409,6 @@ pub async fn get_download_completion_options(
     state: State<'_, AppState>,
 ) -> Result<DownloadCompletionOptions, String> {
     Ok(state.manager.get_completion_options(&id))
-}
-
-fn get_default_download_path() -> PathBuf {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let downloads = PathBuf::from(profile).join("Downloads");
-        if downloads.exists() {
-            return downloads;
-        }
-    }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]

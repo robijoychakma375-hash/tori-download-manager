@@ -335,11 +335,40 @@ export function useAddDownloadV2Controller(options: UseAddDownloadV2Options) {
       client
         .getDefaultDownloadDir()
         .then((dir) => {
-          if (active && mountedRef.current && dir) {
-            setState((prev) => (prev.destinationDir ? prev : { ...prev, destinationDir: dir }));
+          const clean = dir?.trim() || '';
+          if (active && mountedRef.current && clean && clean !== '.') {
+            setState((prev) =>
+              prev.destinationDir
+                ? prev
+                : { ...prev, destinationDir: clean, destinationError: null }
+            );
+          } else if (active && mountedRef.current) {
+            setState((prev) =>
+              prev.destinationDir
+                ? prev
+                : {
+                    ...prev,
+                    destinationError:
+                      'Could not resolve default Downloads folder. Use Browse… to choose a folder.',
+                  }
+            );
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (active && mountedRef.current) {
+            const detail = err instanceof Error ? err.message : String(err || '');
+            setState((prev) =>
+              prev.destinationDir
+                ? prev
+                : {
+                    ...prev,
+                    destinationError: detail
+                      ? `Could not resolve default Downloads folder (${detail}). Use Browse… to choose a folder.`
+                      : 'Could not resolve default Downloads folder. Use Browse… to choose a folder.',
+                  }
+            );
+          }
+        });
     }
 
     return () => {
@@ -378,7 +407,7 @@ export function useAddDownloadV2Controller(options: UseAddDownloadV2Options) {
       s: AddDownloadV2State
     ): FormatSelectionRequest => {
       const policy = defaultFormatSelectionPolicy();
-      const destRoot = s.destinationDir.trim() || options.defaultDir || 'C:\\Downloads';
+      const destRoot = s.destinationDir.trim() || options.defaultDir.trim() || '';
       const stagingRoot = `${destRoot.replace(/[\\/]+$/, '')}\\.tori-staging`;
       const sched = computeScheduledIso(s.isScheduled, s.scheduledDate, s.scheduledTime);
       const validSchedIso = sched.iso && !sched.isInPast && !sched.isInvalid ? sched.iso : null;
