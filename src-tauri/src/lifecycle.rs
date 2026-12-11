@@ -18,47 +18,12 @@ pub fn get_log_path() -> PathBuf {
     base.join("logs").join("lifecycle.log")
 }
 
-/// Sanitizes a log message by redacting auth tokens and sensitive query parameters.
+/// Sanitizes a log message by redacting auth tokens, credentials, and sensitive query parameters.
 pub fn sanitize_log_message(msg: &str) -> String {
-    // Redact tori_<hex> tokens
-    let mut sanitized = String::with_capacity(msg.len());
-    let mut remaining = msg;
-
-    while let Some(idx) = remaining.find("tori_") {
-        sanitized.push_str(&remaining[..idx]);
-        sanitized.push_str("tori_[redacted]");
-        let after = &remaining[idx + 5..];
-        // Skip subsequent hex chars or alphanumeric chars
-        let skip_len = after
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-            .map(|c| c.len_utf8())
-            .sum::<usize>();
-        remaining = &after[skip_len..];
-    }
-    sanitized.push_str(remaining);
-
-    // Redact Bearer tokens
-    if sanitized.contains("Bearer ") {
-        sanitized = sanitized
-            .split("Bearer ")
-            .enumerate()
-            .map(|(i, part)| {
-                if i == 0 {
-                    part.to_string()
-                } else {
-                    let end_token = part.find(' ').unwrap_or(part.len());
-                    format!("[redacted]{}", &part[end_token..])
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("Bearer ");
-    }
-
-    sanitized
+    tdm_core::v2::redact_sensitive_text(msg)
 }
 
-/// Appends a structured lifecycle log entry with bounded file rotation.
+/// Appends a structured lifecycle log entry with Windows-safe bounded file rotation.
 pub fn log_event(category: &str, action: &str, details: &str) {
     let _guard = match LOG_MUTEX.lock() {
         Ok(g) => g,
@@ -70,11 +35,13 @@ pub fn log_event(category: &str, action: &str, details: &str) {
         let _ = fs::create_dir_all(parent);
     }
 
-    // Check size for rotation
+    // Check size for rotation (remove previous .log.1 first because Windows `fs::rename`
+    // fails with ERROR_ALREADY_EXISTS when the destination exists).
     if let Ok(meta) = fs::metadata(&log_path) {
         if meta.len() > MAX_LOG_SIZE {
             let backup_path = log_path.with_extension("log.1");
-            let _ = fs::rename(&log_path, backup_path);
+            let _ = fs::remove_file(&backup_path);
+            let _ = fs::rename(&log_path, &backup_path);
         }
     }
 

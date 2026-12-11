@@ -1,6 +1,11 @@
 import { check, Update } from '@tauri-apps/plugin-updater';
 import { invoke } from '@tauri-apps/api/core';
 
+export const FALLBACK_APP_VERSION: string =
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim().length > 0
+    ? __APP_VERSION__.trim()
+    : '2.0.0';
+
 export interface UpdateStatus {
   state:
     | 'idle'
@@ -25,7 +30,7 @@ export async function fetchAppVersion(): Promise<string> {
   try {
     return await invoke<string>('get_app_version');
   } catch {
-    return '1.0.0';
+    return FALLBACK_APP_VERSION;
   }
 }
 

@@ -37,24 +37,30 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
 
   return (
     <>
-      <div id="dim" onClick={onClose} />
-      <div className="win pop" style={{ width: 480, height: 230 }}>
+      <div className="dim on" onClick={onClose} aria-hidden="true" />
+      <div
+        className="pop on"
+        style={{ width: 460 }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-modal-title"
+      >
         <TitleBar title={title} onClose={onClose} isModal />
 
-        <div className="f" style={{ top: 52 }}>
-          <p style={{ margin: '0 0 14px', fontSize: 13, lineHeight: '18px' }}>
+        <div className="pop-body">
+          <p id="delete-modal-title" style={{ margin: '0 0 14px', fontSize: 13.5, lineHeight: '19px' }}>
             {isMultiple ? (
               <>
                 Are you sure you want to remove <b>{count} downloads</b> from your download list?
               </>
             ) : (
               <>
-                Are you sure you want to remove <b>"{targetJobs[0]?.filename || 'download'}"</b> from your download list?
+                Are you sure you want to remove <b>&ldquo;{targetJobs[0]?.filename || 'download'}&rdquo;</b> from your download list?
               </>
             )}
           </p>
 
-          <label className="cb" style={{ margin: '14px 0' }}>
+          <label className="cb">
             <input
               type="checkbox"
               checked={deleteFiles}
@@ -64,21 +70,20 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
           </label>
         </div>
 
-        <div className="foot">
-          <button className="btn" onClick={onClose} disabled={isDeleting}>
+        <div className="pop-foot">
+          <button type="button" className="bt" onClick={onClose} disabled={isDeleting}>
             Cancel
           </button>
           <button
-            className="btn def"
-            style={{ background: 'linear-gradient(#f87171, #dc2626)', borderColor: '#b91c1c' }}
+            type="button"
+            className="bt def"
             onClick={handleDelete}
             disabled={isDeleting || count === 0}
           >
-            {isDeleting ? 'Deleting...' : isMultiple ? `Delete ${count} Downloads` : 'Delete'}
+            {isDeleting ? 'Deleting…' : isMultiple ? `Delete ${count} Downloads` : 'Delete'}
           </button>
         </div>
       </div>
     </>
   );
 };
-

@@ -16,6 +16,7 @@ use crate::resolver::ssrf::validate_safe_media_url;
 
 pub struct MediaResolver {
     client: reqwest::Client,
+    db: Option<crate::db::Database>,
 }
 
 impl Default for MediaResolver {
@@ -28,10 +29,19 @@ impl MediaResolver {
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(crate::resolver::ssrf::ssrf_safe_redirect_policy())
             .build()
             .unwrap_or_default();
-        Self { client }
+        Self { client, db: None }
+    }
+
+    pub fn with_database(mut self, db: crate::db::Database) -> Self {
+        self.db = Some(db);
+        self
+    }
+
+    pub fn db(&self) -> Option<&crate::db::Database> {
+        self.db.as_ref()
     }
 
     /// Resolves media metadata using multi-strategy discovery orchestrator across platform extractors,
@@ -46,6 +56,26 @@ impl MediaResolver {
 
     /// Resolves media metadata for any direct URL, streaming manifest, or video platform webpage.
     pub async fn resolve(&self, raw_url: &str) -> Result<MediaMetadata> {
+        self.resolve_with_options(raw_url, false).await
+    }
+
+    /// Resolves media metadata with optional cache bypass.
+    pub async fn resolve_with_options(
+        &self,
+        raw_url: &str,
+        force_refresh: bool,
+    ) -> Result<MediaMetadata> {
+        self.resolve_with_options_budget(raw_url, force_refresh, None)
+            .await
+    }
+
+    /// Resolves media metadata with optional cache bypass and an explicit remaining budget.
+    pub async fn resolve_with_options_budget(
+        &self,
+        raw_url: &str,
+        force_refresh: bool,
+        budget: Option<Duration>,
+    ) -> Result<MediaMetadata> {
         let safe_url = validate_safe_media_url(raw_url).await?;
         let url_str = safe_url.as_str();
 
@@ -80,19 +110,81 @@ impl MediaResolver {
 
         // 4. Normalize platform media URLs for universal extractor (e.g. Facebook /reels/<id> -> /reel/<id>)
         let target_url = normalize_platform_media_url(url_str)?;
+        let redacted_target = crate::resolver::orchestrator::redact_url_for_log(&target_url);
 
-        // 5. Universal Platform Extraction via yt-dlp with adaptive timeouts
+        // Cache Check: If caching is available and force_refresh is false, check SQLite cache first
+        let cache_id = crate::resolver::cache::normalize_cache_key(&target_url);
+        if !force_refresh {
+            if let (Some(ref db), Some(ref cid)) = (&self.db, &cache_id) {
+                if let Ok(Some(cached_meta)) = db.get_format_cache(&cid.cache_key) {
+                    if crate::resolver::cache::is_valid_cached_metadata(&cached_meta) {
+                        tracing::info!(
+                            "[FormatCache] Hit for {} (key: {})",
+                            redacted_target,
+                            cid.cache_key
+                        );
+                        return Ok(cached_meta);
+                    }
+                    tracing::warn!(
+                        "[FormatCache] Evicting incomplete/incompatible entry for {} (key: {})",
+                        redacted_target,
+                        cid.cache_key
+                    );
+                    let _ = db.invalidate_format_cache(&cid.cache_key);
+                }
+            }
+        }
+
+        // 5. Universal Platform Extraction via yt-dlp with adaptive and bounded timeouts
         let is_platform = is_known_platform_domain(&target_url);
-        let timeout = if is_platform {
+        let default_timeout = if is_platform {
             DEFAULT_RESOLVER_TIMEOUT
         } else {
             GENERIC_RESOLVER_TIMEOUT
         };
+        let timeout = match budget {
+            Some(b) if b.is_zero() => {
+                return Err(EngineError::Other(
+                    "Media resolution timed out before extractor could run.".to_string(),
+                ));
+            }
+            Some(b) => default_timeout.min(b),
+            None => default_timeout,
+        };
+
         match execute_yt_dlp_dump(&target_url, Some(timeout)).await {
-            Ok(json_val) => self.parse_ytdlp_metadata(&target_url, &json_val),
+            Ok(json_val) => {
+                let parsed = self.parse_ytdlp_metadata(&target_url, &json_val)?;
+                // Cache Store: If eligible, persist sanitized metadata with standard TTL
+                if let (Some(ref db), Some(ref cid)) = (&self.db, &cache_id) {
+                    if crate::resolver::cache::is_cacheable(&parsed)
+                        && crate::resolver::cache::is_valid_cached_metadata(&parsed)
+                    {
+                        let _ = db.set_format_cache(
+                            &cid.cache_key,
+                            &cid.platform,
+                            &cid.video_id,
+                            &cid.canonical_url,
+                            &parsed,
+                            crate::resolver::cache::DEFAULT_CACHE_TTL_SECS,
+                        );
+                        tracing::info!(
+                            "[FormatCache] Stored {} (key: {})",
+                            redacted_target,
+                            cid.cache_key
+                        );
+                    }
+                }
+                Ok(parsed)
+            }
             Err(e) => {
-                // Fallback: If yt-dlp fails (e.g. Unsupported URL or generic extractor failure),
-                // try probing the target URL directly as a media stream or manifest before failing.
+                // Preserve platform extractor errors instead of masking them with HTML probe errors
+                if is_platform
+                    && crate::resolver::orchestrator::is_definitive_platform_error(&e.to_string())
+                {
+                    return Err(e);
+                }
+                // Fallback for generic URLs or direct media hosted cleanly: try probing as direct stream
                 if let Ok(direct_meta) = self.probe_direct_media(url_str).await {
                     return Ok(direct_meta);
                 }
@@ -109,6 +201,19 @@ impl MediaResolver {
     ) -> Result<PlaylistMetadata> {
         let safe_url = validate_safe_media_url(raw_url).await?;
         let url_str = safe_url.as_str();
+
+        // Reject YouTube Mix / Radio collections as unsupported
+        let lower = url_str.to_lowercase();
+        if (lower.contains("list=rd")
+            || lower.contains("list=ul")
+            || lower.contains("start_radio=1"))
+            && !lower.contains("list=pl")
+            && !lower.contains("list=olak")
+        {
+            return Err(EngineError::Other(
+                "YouTube Mix/Radio queues are auto-generated dynamic collections and cannot be downloaded as a fixed batch.".to_string(),
+            ));
+        }
 
         let json_val = execute_yt_dlp_playlist_dump(url_str, limit, None).await?;
         parse_ytdlp_playlist_metadata(url_str, &json_val)
@@ -140,7 +245,13 @@ impl MediaResolver {
                 .map_err(EngineError::Http)?,
         };
 
-        let _status = resp.status();
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(EngineError::InvalidUrl(format!(
+                "Target returned non-success HTTP status {}",
+                status
+            )));
+        }
         let headers = resp.headers().clone();
 
         let content_type = headers
@@ -273,6 +384,7 @@ impl MediaResolver {
             extractor: "direct_http".to_string(),
             formats: vec![format],
             is_direct_media: true,
+            is_cached: None,
         })
     }
 
@@ -289,7 +401,21 @@ impl MediaResolver {
             .await
             .map_err(EngineError::Http)?;
 
-        let body = resp.text().await.map_err(EngineError::Http)?;
+        if !resp.status().is_success() {
+            return Err(EngineError::InvalidUrl(format!(
+                "HLS probe returned HTTP status {}",
+                resp.status()
+            )));
+        }
+        let read_cancel = tokio_util::sync::CancellationToken::new();
+        let body = crate::v2::bounded_http::read_bounded_response_text(
+            resp,
+            crate::v2::bounded_http::ResponseCategory::HlsManifest,
+            &read_cancel,
+            crate::v2::bounded_http::DEFAULT_BOUNDED_READ_TIMEOUT,
+        )
+        .await
+        .map_err(|e| EngineError::InvalidUrl(format!("HLS manifest read rejected: {}", e)))?;
         if !body.contains("#EXTM3U") {
             return Err(EngineError::InvalidUrl(
                 "Not a valid HLS playlist".to_string(),
@@ -375,6 +501,7 @@ impl MediaResolver {
             extractor: "hls".to_string(),
             formats,
             is_direct_media: true,
+            is_cached: None,
         })
     }
 
@@ -391,7 +518,21 @@ impl MediaResolver {
             .await
             .map_err(EngineError::Http)?;
 
-        let body = resp.text().await.map_err(EngineError::Http)?;
+        if !resp.status().is_success() {
+            return Err(EngineError::InvalidUrl(format!(
+                "DASH probe returned HTTP status {}",
+                resp.status()
+            )));
+        }
+        let read_cancel = tokio_util::sync::CancellationToken::new();
+        let body = crate::v2::bounded_http::read_bounded_response_text(
+            resp,
+            crate::v2::bounded_http::ResponseCategory::DashManifest,
+            &read_cancel,
+            crate::v2::bounded_http::DEFAULT_BOUNDED_READ_TIMEOUT,
+        )
+        .await
+        .map_err(|e| EngineError::InvalidUrl(format!("DASH manifest read rejected: {}", e)))?;
         let mpd = crate::dash::parser::parse_mpd_manifest(&body, url)?;
 
         let mut formats = Vec::new();
@@ -483,6 +624,7 @@ impl MediaResolver {
             extractor: "dash".to_string(),
             formats,
             is_direct_media: true,
+            is_cached: None,
         })
     }
 
@@ -790,6 +932,7 @@ impl MediaResolver {
             extractor,
             formats: final_formats,
             is_direct_media: false,
+            is_cached: Some(false),
         })
     }
 }
@@ -1158,7 +1301,8 @@ fn is_direct_media_extension(url: &str) -> bool {
 fn extract_filename(url: &str, headers: &reqwest::header::HeaderMap) -> String {
     if let Some(cd) = headers.get(reqwest::header::CONTENT_DISPOSITION) {
         if let Ok(cd_str) = cd.to_str() {
-            if let Some(filename) = parse_content_disposition(cd_str) {
+            if let Some(filename) = crate::engine::probe::parse_content_disposition_filename(cd_str)
+            {
                 return filename;
             }
         }
@@ -1184,28 +1328,6 @@ fn url_decode_str(s: &str) -> String {
         .next()
         .map(|(k, _)| k.to_string())
         .unwrap_or_else(|| s.to_string())
-}
-
-fn parse_content_disposition(header: &str) -> Option<String> {
-    for part in header.split(';') {
-        let trimmed = part.trim();
-        if trimmed.to_lowercase().starts_with("filename*=") {
-            let val = trimmed["filename*=".len()..].trim();
-            if let Some(actual) = val
-                .strip_prefix("UTF-8''")
-                .or_else(|| val.strip_prefix("utf-8''"))
-            {
-                let unquoted = actual.trim_matches('"');
-                return Some(url_decode_str(unquoted));
-            }
-        } else if trimmed.to_lowercase().starts_with("filename=") {
-            let val = trimmed["filename=".len()..].trim().trim_matches('"');
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
 }
 
 /// Parses yt-dlp flat-playlist JSON into structured PlaylistMetadata.
@@ -1274,17 +1396,27 @@ pub fn parse_ytdlp_playlist_metadata(
                 .to_string();
 
             let item_url = if let Some(u) = entry.get("url").and_then(|v| v.as_str()) {
-                if u.starts_with("http://") || u.starts_with("https://") {
-                    u.to_string()
-                } else if !item_id.is_empty() {
+                if let Ok(valid) = crate::resolver::ssrf::validate_http_url_syntax(u) {
+                    valid.to_string()
+                } else if !item_id.is_empty()
+                    && item_id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
                     format!("https://www.youtube.com/watch?v={}", item_id)
                 } else {
-                    u.to_string()
+                    continue;
                 }
-            } else if !item_id.is_empty() {
+            } else if !item_id.is_empty()
+                && item_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
                 format!("https://www.youtube.com/watch?v={}", item_id)
+            } else if let Ok(valid) = crate::resolver::ssrf::validate_http_url_syntax(url_str) {
+                valid.to_string()
             } else {
-                url_str.to_string()
+                continue;
             };
 
             let duration_seconds = entry
@@ -1308,6 +1440,12 @@ pub fn parse_ytdlp_playlist_metadata(
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
 
+            let is_unavailable = item_title.contains("[Private video]")
+                || item_title.contains("[Deleted video]")
+                || item_title.contains("[Unavailable]")
+                || entry.get("availability").and_then(|v| v.as_str()) == Some("private")
+                || item_id.is_empty();
+
             items.push(PlaylistItem {
                 id: item_id,
                 title: item_title,
@@ -1316,6 +1454,7 @@ pub fn parse_ytdlp_playlist_metadata(
                 thumbnail_url: item_thumb,
                 channel: item_channel,
                 index: i + 1,
+                is_available: Some(!is_unavailable),
             });
         }
     } else {
@@ -1344,6 +1483,7 @@ pub fn parse_ytdlp_playlist_metadata(
             thumbnail_url: thumbnail_url.clone(),
             channel: channel.clone(),
             index: 1,
+            is_available: Some(true),
         });
     }
 
@@ -1440,33 +1580,49 @@ pub fn normalize_platform_media_url(raw_url: &str) -> Result<String> {
                 }
             }
         }
+    } else if host.contains("vimeo.com") && !host.contains("player.vimeo.com") {
+        let path = parsed.path().trim_matches('/');
+        if let Some(last_seg) = path.split('/').next_back() {
+            if !last_seg.is_empty() && last_seg.chars().all(|c| c.is_ascii_digit()) {
+                return Ok(format!("https://player.vimeo.com/video/{}", last_seg));
+            }
+        }
     }
 
     Ok(raw_url.to_string())
 }
 
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{}", domain))
+}
+
 /// Identifies whether a URL belongs to a dedicated video platform extractor vs an arbitrary webpage.
 pub fn is_known_platform_domain(url_str: &str) -> bool {
-    let lower = url_str.to_lowercase();
-    if let Ok(parsed) = url::Url::parse(&lower) {
+    const KNOWN_DOMAINS: &[&str] = &[
+        "youtube.com",
+        "youtu.be",
+        "youtube-nocookie.com",
+        "facebook.com",
+        "fb.watch",
+        "instagram.com",
+        "tiktok.com",
+        "twitter.com",
+        "x.com",
+        "reddit.com",
+        "vimeo.com",
+        "dailymotion.com",
+        "twitch.tv",
+        "soundcloud.com",
+        "bilibili.com",
+        "rumble.com",
+        "streamable.com",
+    ];
+
+    if let Ok(parsed) = url::Url::parse(url_str.trim()) {
         if let Some(host) = parsed.host_str() {
-            let h = host.trim_start_matches("www.");
-            return h.contains("youtube.com")
-                || h.contains("youtu.be")
-                || h.contains("facebook.com")
-                || h.contains("fb.watch")
-                || h.contains("instagram.com")
-                || h.contains("tiktok.com")
-                || h.contains("twitter.com")
-                || h.contains("x.com")
-                || h.contains("reddit.com")
-                || h.contains("vimeo.com")
-                || h.contains("dailymotion.com")
-                || h.contains("twitch.tv")
-                || h.contains("soundcloud.com")
-                || h.contains("bilibili.com")
-                || h.contains("rumble.com")
-                || h.contains("streamable.com");
+            let h = host.to_lowercase();
+            let h = h.trim_end_matches('.');
+            return KNOWN_DOMAINS.iter().any(|d| host_matches_domain(h, d));
         }
     }
     false

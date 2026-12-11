@@ -29,11 +29,27 @@ pub struct ServerConfig {
     pub allowed_extension_ids: Vec<String>,
 }
 
+#[derive(Clone)]
+pub struct ServerTokenHandle {
+    config: Arc<RwLock<ServerConfig>>,
+}
+
+impl ServerTokenHandle {
+    /// Immediately rotates the live in-memory pairing token of the running local HTTP/SSE server.
+    pub async fn update_token(&self, new_token: String) {
+        let mut guard = self.config.write().await;
+        guard.token = new_token;
+    }
+}
+
 pub struct ServerState {
     pub manager: Arc<DownloadManager>,
     pub db: Database,
-    pub config: RwLock<ServerConfig>,
+    pub config: Arc<RwLock<ServerConfig>>,
     pub resolver: Arc<tdm_core::MediaResolver>,
+    pub discovery_limiter: tdm_core::TokenBucketLimiter,
+    pub standard_limiter: tdm_core::TokenBucketLimiter,
+    pub media_limiter: tdm_core::TokenBucketLimiter,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -44,6 +60,10 @@ pub struct StatusResponse {
     pub authenticated: bool,
     pub port: u16,
     pub engine_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -52,6 +72,10 @@ pub struct PairResponse {
     pub paired: bool,
     pub message: String,
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +86,15 @@ pub struct CreateDownloadReq {
     pub priority: Option<String>,
     pub user_agent: Option<String>,
     pub thumbnail_url: Option<String>,
+    pub referer: Option<String>,
+    pub scheduled_at: Option<String>,
+    #[serde(default)]
+    pub handoff_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RescheduleReq {
+    pub scheduled_at: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +103,8 @@ pub struct CreateDownloadResp {
     pub job_id: Option<String>,
     pub filename: Option<String>,
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -93,6 +128,14 @@ pub struct CreateMediaDownloadReq {
     pub priority: Option<String>,
     pub thumbnail_url: Option<String>,
     pub direct_stream_url: Option<String>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub scheduled_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OpenPlaylistReq {
+    pub url: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,41 +206,104 @@ pub fn is_valid_host(host_str: &str) -> bool {
 }
 
 pub fn is_allowed_origin(origin_str: &str, allowed_ids: &[String]) -> bool {
-    let lower = origin_str.trim().to_lowercase();
-    // Allow browser extensions (Chrome, Edge, Brave, etc.)
-    if lower.starts_with("chrome-extension://") || lower.starts_with("edge-extension://") {
-        if allowed_ids.is_empty() {
-            return true;
+    let trimmed = origin_str.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let lower = trimmed.to_lowercase();
+
+    // 1. Browser extension validation (Chrome, Edge, Chromium)
+    let ext_id_opt = lower
+        .strip_prefix("chrome-extension://")
+        .or_else(|| lower.strip_prefix("edge-extension://"));
+
+    if let Some(rest) = ext_id_opt {
+        // Strip single optional trailing slash
+        let clean_id = rest.strip_suffix('/').unwrap_or(rest);
+
+        // Extension ID must be non-empty, pure alphanumeric, and contain no path, port, credentials, or query
+        if clean_id.is_empty() || !clean_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return false;
         }
-        for id in allowed_ids {
-            if lower.contains(id) {
+
+        // If allowlist is empty, deny all extensions (never default-allow)
+        if allowed_ids.is_empty() {
+            return false;
+        }
+
+        // Exact match against authorized extension IDs (case-insensitive)
+        return allowed_ids
+            .iter()
+            .any(|allowed| allowed.trim().eq_ignore_ascii_case(clean_id));
+    }
+
+    // 2. Firefox extension validation (moz-extension://<uuid>)
+    if let Some(rest) = lower.strip_prefix("moz-extension://") {
+        let clean_id = rest.strip_suffix('/').unwrap_or(rest);
+
+        // Reject empty or allowlist-empty configurations
+        if allowed_ids.is_empty() || clean_id.is_empty() {
+            return false;
+        }
+
+        // Firefox assigns an internal UUID for each installed extension: exactly 36 chars (8-4-4-4-12 hex format)
+        if clean_id.len() == 36 {
+            let bytes = clean_id.as_bytes();
+            let is_uuid = bytes[8] == b'-'
+                && bytes[13] == b'-'
+                && bytes[18] == b'-'
+                && bytes[23] == b'-'
+                && bytes.iter().enumerate().all(|(i, &b)| {
+                    if i == 8 || i == 13 || i == 18 || i == 23 {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                });
+            if is_uuid {
                 return true;
             }
         }
-        return true;
+        return false;
     }
-    // Allow local desktop app / webview
-    if lower.starts_with("tauri://")
-        || lower.starts_with("http://tauri.localhost")
-        || lower.starts_with("https://tauri.localhost")
-        || lower == "null"
+
+    // 3. Trusted local desktop app / Tauri origins (exact match, with optional trailing slash).
+    // Explicitly NEVER allow `Origin: null` because sandboxed iframes, data: URLs, and opaque
+    // web contexts emit `Origin: null` and would bypass CORS origin isolation.
+    let clean_origin = lower.strip_suffix('/').unwrap_or(&lower);
+    if clean_origin == "tauri://localhost"
+        || clean_origin == "tauri://"
+        || clean_origin == "http://tauri.localhost"
+        || clean_origin == "https://tauri.localhost"
     {
         return true;
     }
 
-    // Explicitly reject all web page origins (e.g. https://google.com, http://evil.com)
+    // 4. Explicitly reject all other origins (arbitrary websites, `null`, spoofed schemes, etc.)
     false
+}
+
+/// Constant-time byte-slice equality to prevent token timing side channels.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff: u8 = (a.len() ^ b.len()) as u8;
+    let len = a.len().min(b.len());
+    for i in 0..len {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0 && a.len() == b.len()
 }
 
 fn check_auth(headers: &HeaderMap, query_token: Option<&str>, expected_token: &str) -> bool {
     if expected_token.is_empty() {
         return false;
     }
+    let expected = expected_token.as_bytes();
 
     // 1. Check X-Tori-Token header
     if let Some(val) = headers.get("x-tori-token") {
         if let Ok(s) = val.to_str() {
-            if s.trim() == expected_token {
+            if constant_time_eq(s.trim().as_bytes(), expected) {
                 return true;
             }
         }
@@ -208,7 +314,7 @@ fn check_auth(headers: &HeaderMap, query_token: Option<&str>, expected_token: &s
         if let Ok(s) = val.to_str() {
             let s = s.trim();
             if let Some(tok) = s.strip_prefix("Bearer ") {
-                if tok.trim() == expected_token {
+                if constant_time_eq(tok.trim().as_bytes(), expected) {
                     return true;
                 }
             }
@@ -217,12 +323,23 @@ fn check_auth(headers: &HeaderMap, query_token: Option<&str>, expected_token: &s
 
     // 3. Check query param (for EventSource SSE)
     if let Some(qt) = query_token {
-        if qt.trim() == expected_token {
+        if constant_time_eq(qt.trim().as_bytes(), expected) {
             return true;
         }
     }
 
     false
+}
+
+/// Checks authentication against the live token and immediately releases the read lock
+/// so concurrent token rotations (`ServerTokenHandle::update_token`) are never blocked by
+/// long-running handlers or open SSE streams.
+async fn authorize(state: &ServerState, headers: &HeaderMap, query_token: Option<&str>) -> bool {
+    let expected = {
+        let config = state.config.read().await;
+        config.token.clone()
+    };
+    check_auth(headers, query_token, &expected)
 }
 
 // ---------------------------------------------------------------------------
@@ -260,10 +377,12 @@ async fn security_middleware(
         .and_then(|o| o.to_str().ok())
         .map(|s| s.to_string());
 
-    let config = state.config.read().await;
-
     if let Some(ref origin) = origin_opt {
-        if !is_allowed_origin(origin, &config.allowed_extension_ids) {
+        let origin_allowed = {
+            let config = state.config.read().await;
+            is_allowed_origin(origin, &config.allowed_extension_ids)
+        };
+        if !origin_allowed {
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
@@ -299,7 +418,59 @@ async fn security_middleware(
         return resp;
     }
 
-    // 4. Execute downstream handler and append CORS headers to allowed origin
+    // 4. Rate Limiting Enforcement
+    let path = req.uri().path().to_string();
+    let client_key = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|o| o.to_str().ok())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            req.headers()
+                .get("x-tori-token")
+                .and_then(|t| t.to_str().ok())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+
+    let limit_check = if path.starts_with("/api/v1/ping")
+        || path.starts_with("/api/v1/status")
+        || path.starts_with("/api/v1/pair/status")
+    {
+        state.discovery_limiter.check(&client_key)
+    } else if path.starts_with("/api/v1/media/resolve")
+        || path.starts_with("/api/v1/media/playlist/resolve")
+    {
+        state.media_limiter.check(&client_key)
+    } else {
+        state.standard_limiter.check(&client_key)
+    };
+
+    if let Err(retry_after) = limit_check {
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": format!("Rate limit exceeded. Retry after {} seconds.", retry_after),
+                "retry_after": retry_after
+            })),
+        )
+            .into_response();
+        resp.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from_str(&retry_after.to_string())
+                .unwrap_or_else(|_| HeaderValue::from_static("1")),
+        );
+        if let Some(ref origin) = origin_opt {
+            if let Ok(val) = HeaderValue::from_str(origin) {
+                resp.headers_mut()
+                    .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            }
+        }
+        return resp;
+    }
+
+    // 5. Execute downstream handler and append CORS headers to allowed origin
     let mut resp = next.run(req).await;
     if let Some(ref origin) = origin_opt {
         if let Ok(val) = HeaderValue::from_str(origin) {
@@ -323,8 +494,10 @@ async fn handle_status(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Json<StatusResponse> {
-    let config = state.config.read().await;
-    let auth = check_auth(&headers, None, &config.token);
+    let (auth, port) = {
+        let config = state.config.read().await;
+        (check_auth(&headers, None, &config.token), config.port)
+    };
     if auth {
         let _ = state
             .db
@@ -336,8 +509,18 @@ async fn handle_status(
         name: SERVER_NAME.to_string(),
         version: API_VERSION.to_string(),
         authenticated: auth,
-        port: config.port,
+        port,
         engine_active: true,
+        protocol_version: Some(2),
+        capabilities: Some(serde_json::json!({
+            "v2_engine": true,
+            "v2_progress": true,
+            "named_pipe_acl": true,
+            "rate_limiting": true,
+            "stream_muxing": true,
+            "audio_extraction": true,
+            "hls_dash_transcode": true
+        })),
     })
 }
 
@@ -345,8 +528,10 @@ async fn handle_pair_status(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Json<serde_json::Value> {
-    let config = state.config.read().await;
-    let auth = check_auth(&headers, None, &config.token);
+    let (auth, port) = {
+        let config = state.config.read().await;
+        (check_auth(&headers, None, &config.token), config.port)
+    };
     if auth {
         let _ = state
             .db
@@ -357,7 +542,7 @@ async fn handle_pair_status(
         "status": "ok",
         "desktop_running": true,
         "paired": auth,
-        "port": config.port,
+        "port": port,
         "version": API_VERSION
     }))
 }
@@ -366,8 +551,7 @@ async fn handle_pair(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Result<Json<PairResponse>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -386,6 +570,16 @@ async fn handle_pair(
         paired: true,
         message: "Extension successfully paired with TORI Download Manager".to_string(),
         version: API_VERSION.to_string(),
+        protocol_version: Some(2),
+        capabilities: Some(serde_json::json!({
+            "v2_engine": true,
+            "v2_progress": true,
+            "named_pipe_acl": true,
+            "rate_limiting": true,
+            "stream_muxing": true,
+            "audio_extraction": true,
+            "hls_dash_transcode": true
+        })),
     }))
 }
 
@@ -394,8 +588,7 @@ async fn handle_create_download(
     headers: HeaderMap,
     Json(payload): Json<CreateDownloadReq>,
 ) -> Result<Json<CreateDownloadResp>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -456,40 +649,18 @@ async fn handle_create_download(
         ));
     }
 
-    // Duplicate check
-    if let Ok(jobs) = state.db.list_jobs() {
-        if let Some(existing) = jobs.iter().find(|j| {
-            j.url == raw_url
-                && (j.state != tdm_core::JobState::Failed
-                    && j.state != tdm_core::JobState::Cancelled)
-        }) {
-            return Ok(Json(CreateDownloadResp {
-                status: "already_exists".to_string(),
-                job_id: Some(existing.id.clone()),
-                filename: Some(existing.filename.clone()),
-                state: Some(format!("{:?}", existing.state).to_lowercase()),
-                message: Some("Download already exists in TORI".to_string()),
-            }));
-        }
-    }
-
     // Sanitize destination path if provided
     if let Some(ref d) = payload.destination {
-        let clean = d.trim();
-        if clean.contains("..") {
+        if let Err(e) = tdm_core::DownloadManager::validate_destination_path(d) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "status": "error",
-                    "message": "Invalid destination path: directory traversal rejected."
+                    "message": e.to_string()
                 })),
             ));
         }
     }
-
-    let dest_path = state
-        .manager
-        .resolve_destination_folder(raw_url, payload.destination.as_deref());
 
     let prio = match payload.priority.as_deref() {
         Some("high") => Priority::High,
@@ -497,29 +668,99 @@ async fn handle_create_download(
         _ => Priority::Normal,
     };
 
-    match state
-        .manager
-        .create_download_with_priority(raw_url, &dest_path, prio)
-        .await
-    {
-        Ok(job) => {
-            let job_id = job.id.clone();
-            let fname = job.filename.clone();
-            if let Some(ref thumb) = payload.thumbnail_url {
-                let _ = state.db.update_thumbnail_url(&job_id, thumb);
-            }
-            let _ = state.manager.start_download(&job_id);
-            state
-                .manager
-                .event_bus()
-                .emit(tdm_core::DownloadEvent::OpenProgressWindow { id: job_id.clone() });
+    let clean_referer = payload
+        .referer
+        .as_deref()
+        .and_then(|r| tdm_core::sanitize_and_validate_referer(r, raw_url));
 
+    let clean_user_agent = payload
+        .user_agent
+        .as_deref()
+        .and_then(tdm_core::sanitize_and_validate_user_agent);
+
+    let parsed_sched = payload
+        .scheduled_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+
+    let state_clone = state.clone();
+    let url_owned = raw_url.to_string();
+    let dest_owned = payload.destination.clone();
+    let handoff_owned = payload.handoff_id.clone();
+    let thumb_owned = payload.thumbnail_url.clone();
+    let filename_owned = payload.filename.clone();
+
+    let create_res = tokio::spawn(async move {
+        let res = state_clone
+            .manager
+            .create_or_coalesce_download_to_destination(
+                &url_owned,
+                dest_owned.as_deref(),
+                prio,
+                clean_referer,
+                clean_user_agent,
+                parsed_sched,
+                handoff_owned.as_deref(),
+                filename_owned.as_deref(),
+            )
+            .await;
+
+        if let Ok((ref job, already_existed)) = res {
+            let job_id = job.id.clone();
+            if let Some(ref thumb) = thumb_owned {
+                let _ = state_clone.db.update_thumbnail_url(&job_id, thumb);
+            }
+            if (!already_existed && job.state != tdm_core::JobState::Scheduled)
+                || (already_existed && job.state == tdm_core::JobState::Queued)
+            {
+                let _ = state_clone.manager.start_download(&job_id);
+            }
+        }
+        res
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": format!("Internal task join error: {}", e)
+            })),
+        )
+    })?;
+
+    match create_res {
+        Ok((job, already_existed)) => {
+            let v2_stage = state
+                .db
+                .get_task_v2(&job.id)
+                .ok()
+                .flatten()
+                .map(|t| t.stage.as_str().to_string())
+                .or_else(|| Some("queued".to_string()));
+
+            if already_existed {
+                return Ok(Json(CreateDownloadResp {
+                    status: "already_exists".to_string(),
+                    job_id: Some(job.id),
+                    filename: Some(job.filename),
+                    state: Some(format!("{:?}", job.state).to_lowercase()),
+                    stage: v2_stage,
+                    message: Some("Download already exists in TORI".to_string()),
+                }));
+            }
             Ok(Json(CreateDownloadResp {
                 status: "ok".to_string(),
-                job_id: Some(job_id),
-                filename: Some(fname),
-                state: Some("downloading".to_string()),
-                message: Some("Download created and started in TORI".to_string()),
+                job_id: Some(job.id),
+                filename: Some(job.filename),
+                state: Some(format!("{:?}", job.state).to_lowercase()),
+                stage: v2_stage,
+                message: Some(if job.state == tdm_core::JobState::Scheduled {
+                    "Download scheduled in TORI".to_string()
+                } else {
+                    "Download created and started in TORI".to_string()
+                }),
             }))
         }
         Err(e) => {
@@ -539,10 +780,19 @@ async fn handle_create_download(
 }
 
 async fn handle_media_status(
-    State(_state): State<Arc<ServerState>>,
-    _headers: HeaderMap,
-) -> Json<tdm_core::ResolverStatus> {
-    Json(tdm_core::resolver::get_resolver_status())
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+) -> Result<Json<tdm_core::ResolverStatus>, (StatusCode, Json<serde_json::Value>)> {
+    if !authorize(&state, &headers, None).await {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Authentication required."
+            })),
+        ));
+    }
+    Ok(Json(tdm_core::resolver::get_resolver_status()))
 }
 
 pub fn categorize_resolver_error(
@@ -624,8 +874,7 @@ async fn handle_media_resolve(
     headers: HeaderMap,
     Json(payload): Json<ResolveMediaReq>,
 ) -> Result<Json<tdm_core::MediaMetadata>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -676,8 +925,7 @@ async fn handle_create_media_download(
     headers: HeaderMap,
     Json(payload): Json<CreateMediaDownloadReq>,
 ) -> Result<Json<CreateDownloadResp>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -698,26 +946,28 @@ async fn handle_create_media_download(
         ));
     }
 
-    let format_id = payload.format_id.trim();
-    if format_id.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "status": "error",
-                "message": "Missing format_id"
-            })),
-        ));
-    }
-
-    // Sanitize destination path if provided
-    if let Some(ref d) = payload.destination {
-        let clean = d.trim();
-        if clean.contains("..") {
+    let format_id = match tdm_core::resolver::validate_format_id(&payload.format_id) {
+        Ok(f) => f,
+        Err(e) => {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "status": "error",
-                    "message": "Invalid destination path: directory traversal rejected."
+                    "message": e.to_string()
+                })),
+            ));
+        }
+    };
+    let format_id = format_id.as_str();
+
+    // Enforce full destination path validation (traversal, control chars, UNC/device, symlinks)
+    if let Some(ref d) = payload.destination {
+        if let Err(e) = tdm_core::DownloadManager::validate_destination_path(d) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "message": e.to_string()
                 })),
             ));
         }
@@ -737,56 +987,127 @@ async fn handle_create_media_download(
         _ => Priority::Normal,
     };
 
-    let target_media_url = payload
+    let raw_target_media_url = payload
         .direct_stream_url
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(raw_url);
 
-    // Duplicate check for media download
+    let validated_media_url =
+        match tdm_core::resolver::validate_http_url_syntax(raw_target_media_url) {
+            Ok(u) => u.to_string(),
+            Err(e) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "status": "error",
+                        "message": e.to_string()
+                    })),
+                ));
+            }
+        };
+
+    let normalized_media_url =
+        tdm_core::resolver::pipeline::normalize_platform_media_url(&validated_media_url)
+            .unwrap_or(validated_media_url);
+    let target_media_url = normalized_media_url.as_str();
+
+    // Duplicate check for media download: match by canonical URL and format identifier
     if let Ok(jobs) = state.db.list_jobs() {
         if let Some(existing) = jobs.iter().find(|j| {
-            (j.url == raw_url || j.url == target_media_url)
+            let url_matches = j.url == raw_url || j.url == target_media_url;
+            let format_matches = match j.resolved_url.as_deref() {
+                Some(existing_fmt) => existing_fmt == format_id,
+                None => format_id == "best" || format_id.is_empty(),
+            };
+            url_matches
+                && format_matches
                 && (j.state != tdm_core::JobState::Failed
                     && j.state != tdm_core::JobState::Cancelled)
         }) {
+            let v2_stage = state
+                .db
+                .get_task_v2(&existing.id)
+                .ok()
+                .flatten()
+                .map(|t| t.stage.as_str().to_string())
+                .or_else(|| Some("queued".to_string()));
+
             return Ok(Json(CreateDownloadResp {
                 status: "already_exists".to_string(),
                 job_id: Some(existing.id.clone()),
                 filename: Some(existing.filename.clone()),
                 state: Some(format!("{:?}", existing.state).to_lowercase()),
+                stage: v2_stage,
                 message: Some("Media download already exists in TORI".to_string()),
             }));
         }
     }
 
+    let clean_referer = payload
+        .referer
+        .as_deref()
+        .and_then(|r| tdm_core::sanitize_and_validate_referer(r, target_media_url))
+        .or_else(|| {
+            if target_media_url.contains("player.vimeo.com") {
+                Some("https://vimeo.com/".to_string())
+            } else {
+                None
+            }
+        });
+
+    let clean_user_agent = payload
+        .user_agent
+        .as_deref()
+        .and_then(tdm_core::sanitize_and_validate_user_agent);
+
+    let parsed_sched = payload
+        .scheduled_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+
     match state
         .manager
-        .create_managed_media_download(
+        .create_managed_media_download_with_all_options_scheduled(
             target_media_url,
             format_id,
             &initial_filename,
             &dest_path,
             prio,
             payload.thumbnail_url,
+            clean_referer,
+            clean_user_agent,
+            parsed_sched,
         )
         .await
     {
         Ok(job) => {
             let job_id = job.id.clone();
             let fname = job.filename.clone();
-            let _ = state.manager.start_download(&job_id);
-            state
-                .manager
-                .event_bus()
-                .emit(tdm_core::DownloadEvent::OpenProgressWindow { id: job_id.clone() });
+            if job.state != tdm_core::JobState::Scheduled {
+                let _ = state.manager.start_download(&job_id);
+            }
+
+            let v2_stage = state
+                .db
+                .get_task_v2(&job_id)
+                .ok()
+                .flatten()
+                .map(|t| t.stage.as_str().to_string())
+                .or_else(|| Some("queued".to_string()));
 
             Ok(Json(CreateDownloadResp {
                 status: "ok".to_string(),
                 job_id: Some(job_id),
                 filename: Some(fname),
-                state: Some("downloading".to_string()),
-                message: Some("Managed media download started in TORI".to_string()),
+                state: Some(format!("{:?}", job.state).to_lowercase()),
+                stage: v2_stage,
+                message: Some(if job.state == tdm_core::JobState::Scheduled {
+                    "Managed media download scheduled in TORI".to_string()
+                } else {
+                    "Managed media download started in TORI".to_string()
+                }),
             }))
         }
         Err(e) => {
@@ -810,8 +1131,7 @@ async fn handle_playlist_resolve(
     headers: HeaderMap,
     Json(payload): Json<ResolvePlaylistReq>,
 ) -> Result<Json<tdm_core::PlaylistMetadata>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -855,13 +1175,72 @@ async fn handle_playlist_resolve(
     }
 }
 
+async fn handle_open_playlist(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Json(payload): Json<OpenPlaylistReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !authorize(&state, &headers, None).await {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "status": "error",
+                "message": "Authentication required."
+            })),
+        ));
+    }
+
+    let timeout = std::time::Duration::from_secs(12);
+    match state
+        .manager
+        .request_open_playlist_modal(&payload.url, timeout)
+        .await
+    {
+        Ok(conf) => {
+            let msg = if conf.confirmed {
+                "Playlist selection dialog opened in TORI Desktop"
+            } else {
+                "Playlist modal request queued (headless engine mode)"
+            };
+            Ok(Json(serde_json::json!({
+                "status": "ok",
+                "confirmed": conf.confirmed,
+                "gui_attached": state.manager.is_desktop_gui_attached(),
+                "request_id": conf.request_id,
+                "url": conf.url,
+                "message": msg
+            })))
+        }
+        Err(e) => {
+            let (status, msg) = match e {
+                tdm_core::EngineError::InvalidUrl(msg) => (StatusCode::BAD_REQUEST, msg),
+                tdm_core::EngineError::Other(msg) => {
+                    if msg.contains("Mix/Radio") {
+                        (StatusCode::UNPROCESSABLE_ENTITY, msg)
+                    } else {
+                        (StatusCode::GATEWAY_TIMEOUT, msg)
+                    }
+                }
+                err => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+            };
+            Err((
+                status,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "confirmed": false,
+                    "message": msg
+                })),
+            ))
+        }
+    }
+}
+
 async fn handle_playlist_enqueue(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
     Json(payload): Json<EnqueuePlaylistReq>,
 ) -> Result<Json<EnqueuePlaylistResp>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -872,30 +1251,57 @@ async fn handle_playlist_enqueue(
     }
 
     if let Some(ref d) = payload.destination {
-        let clean = d.trim();
-        if clean.contains("..") {
+        if let Err(e) = tdm_core::DownloadManager::validate_destination_path(d) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "status": "error",
-                    "message": "Invalid destination path: directory traversal rejected."
+                    "message": e.to_string()
                 })),
             ));
         }
     }
 
+    let raw_format = payload.format_id.as_deref().unwrap_or("best");
+    let validated_format = match tdm_core::resolver::validate_format_id(raw_format) {
+        Ok(f) => f,
+        Err(e) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "message": e.to_string()
+                })),
+            ));
+        }
+    };
+    let format = validated_format.as_str();
+    let ext = tdm_core::playlist_format_ext(Some(format));
+    let sample_name = format!("playlist.{}", ext);
     let dest_path = state
         .manager
-        .resolve_destination_folder("playlist_video.mp4", payload.destination.as_deref());
-
-    let format = payload.format_id.as_deref().unwrap_or("best");
+        .resolve_destination_folder(&sample_name, payload.destination.as_deref());
     let mut job_ids = Vec::new();
+
+    let existing_jobs = state.db.list_jobs().unwrap_or_default();
 
     for item in payload.items {
         if item.url.trim().is_empty() {
             continue;
         }
-        let clean_filename = format!("{}.mp4", tdm_core::sanitize_filename(&item.title));
+
+        // Deduplication: prevent creating duplicate jobs for identical URL and format
+        if let Some(existing) = existing_jobs.iter().find(|j| {
+            j.url == item.url
+                && j.resolved_url.as_deref() == Some(format)
+                && j.state != tdm_core::JobState::Failed
+                && j.state != tdm_core::JobState::Cancelled
+        }) {
+            job_ids.push(existing.id.clone());
+            continue;
+        }
+
+        let clean_filename = format!("{}.{}", tdm_core::sanitize_filename(&item.title), ext);
         match state
             .manager
             .create_managed_media_download(
@@ -934,8 +1340,7 @@ async fn handle_list_downloads(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Result<Json<JobListResp>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -983,8 +1388,7 @@ async fn handle_get_download(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -995,7 +1399,18 @@ async fn handle_get_download(
     }
 
     match state.manager.get_download(&id) {
-        Ok(Some(job)) => Ok(Json(serde_json::to_value(&job).unwrap_or_default())),
+        Ok(Some(job)) => {
+            let mut val = serde_json::to_value(&job).unwrap_or_default();
+            if let Some(obj) = val.as_object_mut() {
+                if let Ok(Some(task)) = state.db.get_task_v2(&id) {
+                    obj.insert(
+                        "stage".to_string(),
+                        serde_json::Value::String(task.stage.as_str().to_string()),
+                    );
+                }
+            }
+            Ok(Json(val))
+        }
         Ok(None) => Err((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({
@@ -1018,8 +1433,7 @@ async fn handle_pause_download(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"status": "error"})),
@@ -1040,8 +1454,7 @@ async fn handle_resume_download(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"status": "error"})),
@@ -1062,8 +1475,7 @@ async fn handle_cancel_download(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"status": "error"})),
@@ -1084,8 +1496,7 @@ async fn handle_retry_download(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"status": "error"})),
@@ -1108,13 +1519,56 @@ async fn handle_retry_download(
     }
 }
 
+async fn handle_reschedule_download(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(payload): Json<RescheduleReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !authorize(&state, &headers, None).await {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"status": "error", "message": "Authentication required."})),
+        ));
+    }
+
+    let parsed_time = match payload.scheduled_at {
+        Some(ref s) if !s.trim().is_empty() => {
+            match chrono::DateTime::parse_from_rfc3339(s.trim()) {
+                Ok(dt) => Some(dt.with_timezone(&chrono::Utc)),
+                Err(_) => {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "status": "error",
+                            "message": "Invalid scheduled_at format. RFC 3339 UTC string required."
+                        })),
+                    ));
+                }
+            }
+        }
+        _ => None,
+    };
+
+    match state.manager.reschedule_download(&id, parsed_time) {
+        Ok(_) => Ok(Json(serde_json::json!({
+            "status": "ok",
+            "job_id": id,
+            "scheduled_at": parsed_time.map(|t| t.to_rfc3339())
+        }))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"status": "error", "message": e.to_string()})),
+        )),
+    }
+}
+
 async fn handle_delete_download(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"status": "error"})),
@@ -1130,12 +1584,47 @@ async fn handle_delete_download(
     }
 }
 
+async fn handle_open_progress(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !authorize(&state, &headers, None).await {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"status": "error", "message": "Authentication required"})),
+        ));
+    }
+
+    match state.manager.get_download(&id) {
+        Ok(Some(_)) => {
+            state
+                .manager
+                .event_bus()
+                .emit(tdm_core::DownloadEvent::OpenProgressWindow { id: id.clone() });
+            Ok(Json(serde_json::json!({
+                "status": "ok",
+                "action": "open_progress",
+                "job_id": id,
+                "message": "Progress window requested"
+            })))
+        }
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"status": "error", "message": "Download not found"})),
+        )),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"status": "error", "message": e.to_string()})),
+        )),
+    }
+}
+
 async fn handle_show_window(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"status": "error"})),
@@ -1156,8 +1645,7 @@ async fn handle_hide_window(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let config = state.config.read().await;
-    if !check_auth(&headers, None, &config.token) {
+    if !authorize(&state, &headers, None).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"status": "error"})),
@@ -1182,8 +1670,7 @@ async fn handle_events(
     Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>,
     (StatusCode, Json<serde_json::Value>),
 > {
-    let config = state.config.read().await;
-    if !check_auth(&headers, query.token.as_deref(), &config.token) {
+    if !authorize(&state, &headers, query.token.as_deref()).await {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"status": "error", "message": "Authentication required."})),
@@ -1192,30 +1679,51 @@ async fn handle_events(
 
     let mut rx = state.manager.event_bus().subscribe();
     let stream = async_stream::stream! {
-        while let Ok(event) = rx.recv().await {
-            match event {
-                tdm_core::DownloadEvent::Progress(p) => {
-                    if let Ok(data) = serde_json::to_string(&p) {
-                        yield Ok(Event::default().event("progress").data(data));
+        loop {
+            match rx.recv().await {
+                Ok(event) => match event {
+                    tdm_core::DownloadEvent::Progress(p) => {
+                        if let Ok(data) = serde_json::to_string(&p) {
+                            yield Ok(Event::default().event("progress").data(data));
+                        }
                     }
+                    tdm_core::DownloadEvent::V2Progress(p) => {
+                        if let Ok(data) = serde_json::to_string(&p) {
+                            yield Ok(Event::default().event("v2_progress").data(data));
+                        }
+                    }
+                    tdm_core::DownloadEvent::StateChanged { id, state: s, error } => {
+                        let payload = serde_json::json!({
+                            "id": id,
+                            "state": format!("{:?}", s).to_lowercase(),
+                            "error": error
+                        });
+                        yield Ok(Event::default().event("state_changed").data(payload.to_string()));
+                    }
+                    tdm_core::DownloadEvent::ShowWindow => {
+                        yield Ok(Event::default().event("show_window").data("{}"));
+                    }
+                    tdm_core::DownloadEvent::HideWindow => {
+                        yield Ok(Event::default().event("hide_window").data("{}"));
+                    }
+                    tdm_core::DownloadEvent::OpenProgressWindow { id } => {
+                        let payload = serde_json::json!({ "id": id });
+                        yield Ok(Event::default().event("open_progress").data(payload.to_string()));
+                    }
+                    tdm_core::DownloadEvent::Deleted { id } => {
+                        let payload = serde_json::json!({ "id": id });
+                        yield Ok(Event::default().event("deleted").data(payload.to_string()));
+                    }
+                    tdm_core::DownloadEvent::OpenPlaylistModal { url } => {
+                        let payload = serde_json::json!({ "url": url });
+                        yield Ok(Event::default().event("open_playlist").data(payload.to_string()));
+                    }
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    yield Ok(Event::default().event("resync_required").data("{}"));
                 }
-                tdm_core::DownloadEvent::StateChanged { id, state: s, error } => {
-                    let payload = serde_json::json!({
-                        "id": id,
-                        "state": format!("{:?}", s).to_lowercase(),
-                        "error": error
-                    });
-                    yield Ok(Event::default().event("state_changed").data(payload.to_string()));
-                }
-                tdm_core::DownloadEvent::ShowWindow => {
-                    yield Ok(Event::default().event("show_window").data("{}"));
-                }
-                tdm_core::DownloadEvent::HideWindow => {
-                    yield Ok(Event::default().event("hide_window").data("{}"));
-                }
-                tdm_core::DownloadEvent::OpenProgressWindow { id } => {
-                    let payload = serde_json::json!({ "id": id });
-                    yield Ok(Event::default().event("open_progress").data(payload.to_string()));
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    break;
                 }
             }
         }
@@ -1262,6 +1770,13 @@ pub fn get_or_create_token(db: &Database) -> String {
 }
 
 pub fn get_configured_port(db: &Database) -> u16 {
+    if let Ok(env_port) = std::env::var("TORI_SERVER_PORT") {
+        if let Ok(p) = env_port.trim().parse::<u16>() {
+            if p > 0 {
+                return p;
+            }
+        }
+    }
     if let Ok(Some(saved)) = db.get_setting("app_settings") {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&saved) {
             if let Some(p) = val.get("port").and_then(|p| p.as_u64()) {
@@ -1270,6 +1785,9 @@ pub fn get_configured_port(db: &Database) -> u16 {
                 }
             }
         }
+    }
+    if std::env::var("TORI_QA_PROFILE").is_ok() {
+        return 6810;
     }
     DEFAULT_PORT
 }
@@ -1296,8 +1814,16 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
         )
         .route("/api/v1/downloads/{id}/retry", post(handle_retry_download))
         .route(
+            "/api/v1/downloads/{id}/reschedule",
+            post(handle_reschedule_download),
+        )
+        .route(
             "/api/v1/downloads/{id}/delete",
             post(handle_delete_download),
+        )
+        .route(
+            "/api/v1/downloads/{id}/progress",
+            post(handle_open_progress),
         )
         .route("/api/v1/window/show", post(handle_show_window))
         .route("/api/v1/window/hide", post(handle_hide_window))
@@ -1313,6 +1839,7 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
             "/api/v1/media/playlist/enqueue",
             post(handle_playlist_enqueue),
         )
+        .route("/api/v1/media/playlist/open", post(handle_open_playlist))
         .route("/api/v1/thumbnails/{id}", get(handle_get_thumbnail))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1322,12 +1849,21 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
 }
 
 async fn handle_get_thumbnail(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Query(query): Query<EventQuery>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, &'static str)> {
+    if !authorize(&state, &headers, query.token.as_deref()).await {
+        return Err((StatusCode::UNAUTHORIZED, "Authentication required"));
+    }
     let clean_id = id
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '-')
         .collect::<String>();
+    if clean_id.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Invalid thumbnail id"));
+    }
     let cache_dir = tdm_core::engine::get_thumbnail_cache_dir();
     let file_path = cache_dir.join(format!("{}.jpg", clean_id));
     if file_path.exists() {
@@ -1336,7 +1872,7 @@ async fn handle_get_thumbnail(
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
             headers.insert(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=86400"),
+                HeaderValue::from_static("private, max-age=86400"),
             );
             return Ok((headers, bytes));
         }
@@ -1349,13 +1885,48 @@ pub async fn start_server(
     db: Database,
     shutdown: CancellationToken,
 ) -> Result<(u16, String), String> {
+    let (port, token, _handle) = start_server_with_handle(manager, db, shutdown).await?;
+    Ok((port, token))
+}
+
+pub async fn start_server_with_handle(
+    manager: Arc<DownloadManager>,
+    db: Database,
+    shutdown: CancellationToken,
+) -> Result<(u16, String, ServerTokenHandle), String> {
     let port = get_configured_port(&db);
     let token = get_or_create_token(&db);
 
-    let allowed_extension_ids = vec![
+    let mut allowed_extension_ids = vec![
         "jfnfgmcbgapcpieaonbaolgebjaejcdm".to_string(), // Deterministic Chrome/Edge extension ID
         "bflchfddfgkfglmjapohkjmldepflkbe".to_string(),
+        crate::registry::DEFAULT_FIREFOX_EXTENSION_ID.to_string(), // Firefox Gecko Add-on ID
     ];
+
+    // Support trusted development extension ID from database setting or environment variable
+    if let Ok(Some(custom_id)) = db.get_setting("custom_extension_id") {
+        let trimmed = custom_id.trim();
+        if !trimmed.is_empty()
+            && !allowed_extension_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(trimmed))
+        {
+            allowed_extension_ids.push(trimmed.to_string());
+        }
+    }
+
+    if let Ok(env_ids) = std::env::var("TORI_ALLOWED_EXTENSION_ID") {
+        for env_id in env_ids.split(',') {
+            let trimmed = env_id.trim();
+            if !trimmed.is_empty()
+                && !allowed_extension_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(trimmed))
+            {
+                allowed_extension_ids.push(trimmed.to_string());
+            }
+        }
+    }
 
     // Try preferred port, and if conflict, try next available ports
     let mut bound_listener = None;
@@ -1389,11 +1960,19 @@ pub async fn start_server(
         allowed_extension_ids,
     };
 
+    let shared_config = Arc::new(RwLock::new(config));
+    let token_handle = ServerTokenHandle {
+        config: shared_config.clone(),
+    };
+
     let server_state = Arc::new(ServerState {
         manager,
-        db,
-        config: RwLock::new(config),
-        resolver: Arc::new(tdm_core::MediaResolver::new()),
+        db: db.clone(),
+        config: shared_config,
+        resolver: Arc::new(tdm_core::MediaResolver::new().with_database(db)),
+        discovery_limiter: tdm_core::TokenBucketLimiter::new(tdm_core::RateLimitConfig::discovery()),
+        standard_limiter: tdm_core::TokenBucketLimiter::new(tdm_core::RateLimitConfig::standard()),
+        media_limiter: tdm_core::TokenBucketLimiter::new(tdm_core::RateLimitConfig::media_resolve()),
     });
 
     let app = build_router(server_state);
@@ -1413,5 +1992,180 @@ pub async fn start_server(
             .unwrap_or_else(|e| eprintln!("[TORI Server] Server error: {}", e));
     });
 
-    Ok((bound_port, token))
+    Ok((bound_port, token, token_handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_allowed_origin_authorized_chrome() {
+        let allowed = vec!["jfnfgmcbgapcpieaonbaolgebjaejcdm".to_string()];
+        assert!(is_allowed_origin(
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm",
+            &allowed
+        ));
+        assert!(is_allowed_origin(
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm/",
+            &allowed
+        ));
+        assert!(is_allowed_origin(
+            "CHROME-EXTENSION://JFNFGMCBGAPCPIEAONBAOLGEBJAEJCDM",
+            &allowed
+        ));
+    }
+
+    #[test]
+    fn test_is_allowed_origin_authorized_edge() {
+        let allowed = vec!["bflchfddfgkfglmjapohkjmldepflkbe".to_string()];
+        assert!(is_allowed_origin(
+            "edge-extension://bflchfddfgkfglmjapohkjmldepflkbe",
+            &allowed
+        ));
+        assert!(is_allowed_origin(
+            "edge-extension://bflchfddfgkfglmjapohkjmldepflkbe/",
+            &allowed
+        ));
+    }
+
+    #[test]
+    fn test_is_allowed_origin_unauthorized_extension() {
+        let allowed = vec!["jfnfgmcbgapcpieaonbaolgebjaejcdm".to_string()];
+        assert!(!is_allowed_origin(
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            "edge-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            &allowed
+        ));
+    }
+
+    #[test]
+    fn test_is_allowed_origin_spoofed_substring() {
+        let allowed = vec!["jfnfgmcbgapcpieaonbaolgebjaejcdm".to_string()];
+        // Substring prefix or suffix attacks
+        assert!(!is_allowed_origin(
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm_extra",
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            "chrome-extension://fake_jfnfgmcbgapcpieaonbaolgebjaejcdm",
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm.attacker.com",
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            "https://jfnfgmcbgapcpieaonbaolgebjaejcdm",
+            &allowed
+        ));
+    }
+
+    #[test]
+    fn test_is_allowed_origin_malformed() {
+        let allowed = vec!["jfnfgmcbgapcpieaonbaolgebjaejcdm".to_string()];
+        assert!(!is_allowed_origin("chrome-extension://", &allowed));
+        assert!(!is_allowed_origin("chrome-extension:///", &allowed));
+        assert!(!is_allowed_origin(
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm:8080",
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm@attacker.com",
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm/path/page.html",
+            &allowed
+        ));
+        assert!(!is_allowed_origin("", &allowed));
+        assert!(!is_allowed_origin("   ", &allowed));
+    }
+
+    #[test]
+    fn test_is_allowed_origin_empty_allowlist() {
+        let empty: Vec<String> = vec![];
+        assert!(!is_allowed_origin(
+            "chrome-extension://jfnfgmcbgapcpieaonbaolgebjaejcdm",
+            &empty
+        ));
+        assert!(!is_allowed_origin(
+            "edge-extension://bflchfddfgkfglmjapohkjmldepflkbe",
+            &empty
+        ));
+    }
+
+    #[test]
+    fn test_is_allowed_origin_trusted_desktop_and_tauri() {
+        let allowed = vec!["jfnfgmcbgapcpieaonbaolgebjaejcdm".to_string()];
+        assert!(is_allowed_origin("tauri://localhost", &allowed));
+        assert!(is_allowed_origin("tauri://localhost/", &allowed));
+        assert!(is_allowed_origin("http://tauri.localhost", &allowed));
+        assert!(is_allowed_origin("http://tauri.localhost/", &allowed));
+        assert!(is_allowed_origin("https://tauri.localhost", &allowed));
+        // `Origin: null` must be rejected (sandboxed iframes / data: URIs emit null origin)
+        assert!(!is_allowed_origin("null", &allowed));
+
+        // Reject spoofed desktop domains
+        assert!(!is_allowed_origin(
+            "http://tauri.localhost.attacker.com",
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            "https://tauri.localhost.attacker.com",
+            &allowed
+        ));
+        assert!(!is_allowed_origin("http://tauri.localhost:3000", &allowed));
+    }
+
+    #[test]
+    fn test_is_allowed_origin_rejects_websites() {
+        let allowed = vec!["jfnfgmcbgapcpieaonbaolgebjaejcdm".to_string()];
+        assert!(!is_allowed_origin("https://google.com", &allowed));
+        assert!(!is_allowed_origin("https://youtube.com", &allowed));
+        assert!(!is_allowed_origin("http://localhost:3000", &allowed));
+        assert!(!is_allowed_origin("http://127.0.0.1:8080", &allowed));
+    }
+
+    #[test]
+    fn test_is_allowed_origin_firefox() {
+        let allowed = vec![
+            "jfnfgmcbgapcpieaonbaolgebjaejcdm".to_string(),
+            "tori-download-manager@toridm.org".to_string(),
+        ];
+        // Standard Firefox UUID origin
+        assert!(is_allowed_origin(
+            "moz-extension://a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d",
+            &allowed
+        ));
+        assert!(is_allowed_origin(
+            "moz-extension://a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d/",
+            &allowed
+        ));
+        assert!(is_allowed_origin(
+            "MOZ-EXTENSION://A1B2C3D4-E5F6-7A8B-9C0D-1E2F3A4B5C6D",
+            &allowed
+        ));
+
+        // Empty allowlist rejects Firefox origins
+        let empty: Vec<String> = vec![];
+        assert!(!is_allowed_origin(
+            "moz-extension://a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d",
+            &empty
+        ));
+
+        // Malformed or spoofed Firefox origins
+        assert!(!is_allowed_origin("moz-extension://", &allowed));
+        assert!(!is_allowed_origin(
+            "moz-extension://invalid-uuid-too-short",
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            "moz-extension://a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d@attacker.com",
+            &allowed
+        ));
+    }
 }

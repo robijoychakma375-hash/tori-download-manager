@@ -1,42 +1,88 @@
 @import './tokens.css';
 
 :root {
+  color-scheme: dark;
+  accent-color: var(--red-1);
   font-family: var(--font);
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.45;
   font-weight: 400;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  animation: none !important;
+  transition: none !important;
+  text-shadow: none !important;
 }
 
-html, body, #root {
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background: var(--win);
-  color: var(--txt);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
 }
 
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+input,
+select,
+textarea,
+button {
+  font: inherit;
 }
 
-::-webkit-scrollbar-track {
-  background: transparent;
+input::selection,
+textarea::selection,
+::selection {
+  background: rgba(255, 59, 92, 0.35);
+  color: #fff;
 }
 
-::-webkit-scrollbar-thumb {
-  background: var(--fline);
-  border-radius: 4px;
+/* Accessible dark scrollbar styling with WCAG >= 3:1 thumb contrast */
+* {
+  scrollbar-color: rgba(255, 255, 255, 0.34) transparent;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: var(--mut);
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.34);
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.48);
+  }
+}
+
+/* Low resource mode disables static neon glow shadows */
+.lite .win,
+.lite .pop,
+.lite .go,
+.lite .nv.on,
+.lite .st .ic,
+.lite .btn.def,
+.lite dialog.addv2-dialog {
+  box-shadow: none !important;
 }

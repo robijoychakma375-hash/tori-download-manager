@@ -10,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 use crate::db::Database;
 use crate::engine::EventBus;
 use crate::error::{EngineError, Result};
-use crate::resolver::discovery::{find_ffmpeg, find_yt_dlp};
 use crate::resolver::extractor::clean_ytdlp_error;
 use crate::types::{DownloadJob, DownloadProgress, JobState};
 use crate::DownloadEvent;
@@ -23,21 +22,25 @@ pub async fn download_managed_media(
     event_bus: &EventBus,
     cancel_token: &CancellationToken,
 ) -> Result<()> {
-    let yt_dlp_bin = find_yt_dlp().ok_or_else(|| {
-        EngineError::Other(
-            "yt-dlp executable was not found. Please install yt-dlp or place it in the TORI bin directory."
-                .to_string(),
-        )
-    })?;
+    let yt_dlp_lease = crate::tools::acquire_global_tool_lease(crate::tools::ToolId::YtDlp)
+        .ok_or_else(|| {
+            EngineError::Other(
+                "yt-dlp executable was not found. Please install yt-dlp or place it in the TORI bin directory."
+                    .to_string(),
+            )
+        })?;
+    let yt_dlp_bin = yt_dlp_lease.into_path_buf_ref();
+    let ffmpeg_lease = crate::tools::acquire_global_tool_lease(crate::tools::ToolId::Ffmpeg);
+    let _ffprobe_lease = crate::tools::acquire_global_tool_lease(crate::tools::ToolId::Ffprobe);
 
     let mut args: Vec<String> = vec![
+        "--ignore-config".to_string(),
         "--no-playlist".to_string(),
         "--continue".to_string(),
         "--newline".to_string(),
         "--no-warnings".to_string(),
         "--no-call-home".to_string(),
         "--no-color".to_string(),
-        "--no-check-certificates".to_string(),
         "--prefer-free-formats".to_string(),
         "--progress-template".to_string(),
         "download:[TORI_PROG]|%(progress._percent_str)s;%(progress.downloaded_bytes)s;%(progress.total_bytes)s;%(progress.speed)s;%(progress.eta)s".to_string(),
@@ -47,35 +50,54 @@ pub async fn download_managed_media(
 
     // Format selection
     if let Some(ref fmt) = job.resolved_url {
-        let trimmed = fmt.trim();
-        if !trimmed.is_empty() && trimmed != "default" && trimmed != "auto" {
-            let format_arg = if trimmed.starts_with("format:") {
-                trimmed.strip_prefix("format:").unwrap_or(trimmed).trim()
-            } else {
-                trimmed
-            };
+        if let Some(sel) = build_format_selector(fmt) {
             args.push("-f".to_string());
-            let is_audio = format_arg.contains("audio")
-                || format_arg.contains("ba")
-                || is_common_audio_format(format_arg);
-            if format_arg == "best"
-                || format_arg == "direct"
-                || format_arg.starts_with("hls_")
-                || format_arg.starts_with("dash_")
-            {
-                args.push("bestvideo+bestaudio/best".to_string());
-            } else if format_arg.contains('+') || format_arg.contains('/') || is_audio {
-                args.push(format_arg.to_string());
-            } else {
-                // If single video format is specified, ensure it pairs with best audio so it's not silent
-                args.push(format!("{format_arg}+bestaudio/best/{format_arg}"));
-            }
+            args.push(sel);
+        }
+    }
+
+    // Target media URL: normalize if platform URL and strictly enforce HTTP/HTTPS syntax
+    let target_url =
+        if let Ok(normalized) = crate::resolver::pipeline::normalize_platform_media_url(&job.url) {
+            normalized
+        } else {
+            job.url.clone()
+        };
+    let parsed_target_url = crate::resolver::ssrf::validate_http_url_syntax(&target_url)?;
+    let target_url = parsed_target_url.to_string();
+
+    // Propagate Referer to prevent hotlink blocks on platform/CDN media streams
+    if let Some(ref referer) = job.referer {
+        let clean = referer.trim();
+        if !clean.is_empty() {
+            args.push("--referer".to_string());
+            args.push(clean.to_string());
+        }
+    } else if parsed_target_url
+        .host_str()
+        .map(|h| {
+            h.eq_ignore_ascii_case("player.vimeo.com")
+                || h.eq_ignore_ascii_case("vimeo.com")
+                || h.to_ascii_lowercase().ends_with(".vimeo.com")
+        })
+        .unwrap_or(false)
+    {
+        args.push("--referer".to_string());
+        args.push("https://vimeo.com/".to_string());
+    }
+
+    // Propagate User-Agent to match the user's browser session
+    if let Some(ref ua) = job.user_agent {
+        let clean = ua.trim();
+        if !clean.is_empty() {
+            args.push("--user-agent".to_string());
+            args.push(clean.to_string());
         }
     }
 
     // Configure FFmpeg location if available for stream-copy muxing
-    if let Some(ffmpeg_bin) = find_ffmpeg() {
-        if let Some(parent) = ffmpeg_bin.parent() {
+    if let Some(ref lease) = ffmpeg_lease {
+        if let Some(parent) = lease.path().parent() {
             args.push("--ffmpeg-location".to_string());
             args.push(parent.to_string_lossy().to_string());
         }
@@ -85,12 +107,13 @@ pub async fn download_managed_media(
     args.push("--merge-output-format".to_string());
     args.push("mp4/mkv/webm".to_string());
 
-    // Output file path
+    // Output file path (escape '%' -> '%%' so yt-dlp does not interpret filenames as output templates)
     args.push("-o".to_string());
-    args.push(job.target_path.clone());
+    args.push(escape_ytdlp_output_template(&job.target_path));
 
-    // Target media URL
-    args.push(job.url.clone());
+    // Terminate CLI option parsing before passing the remote URL
+    args.push("--".to_string());
+    args.push(target_url);
 
     let mut cmd = Command::new(&yt_dlp_bin);
     cmd.args(&args)
@@ -105,9 +128,10 @@ pub async fn download_managed_media(
     }
 
     tracing::info!(
-        "[Managed Resolver] Launching yt-dlp download for job '{}': {:?}",
+        "[Managed Resolver] Launching yt-dlp download for job '{}' (url={}, args_count={})",
         job.id,
-        args
+        crate::v2::security::redact_url_for_log(&job.url),
+        args.len()
     );
 
     let mut child = cmd
@@ -135,7 +159,10 @@ pub async fn download_managed_media(
                 let mut guard = stderr_c.lock().unwrap();
                 guard.push_str(&s);
                 if guard.len() > 10000 {
-                    let trim = guard.len() - 10000;
+                    let mut trim = guard.len() - 10000;
+                    while trim < guard.len() && !guard.is_char_boundary(trim) {
+                        trim += 1;
+                    }
                     *guard = guard[trim..].to_string();
                 }
             }
@@ -257,11 +284,20 @@ pub async fn download_managed_media(
         return Err(EngineError::Other(user_err));
     }
 
-    // Verify output file existence (handle cases where container format changed, e.g. .mkv / .webm)
+    // Verify output file existence and sync final extension (e.g. .webm.mkv -> .mkv)
     let final_path = locate_actual_output_file(&job.target_path);
     if let Some(found_path) = final_path {
         let meta = fs::metadata(&found_path)?;
         let final_size = meta.len();
+
+        if found_path != Path::new(&job.target_path) {
+            if let (Some(fname), Some(fpath)) = (
+                found_path.file_name().and_then(|n| n.to_str()),
+                found_path.to_str(),
+            ) {
+                let _ = db.update_job_location(&job.id, fname, fpath);
+            }
+        }
 
         let _ = db.update_downloaded_bytes(&job.id, final_size);
         db.update_job_state(&job.id, JobState::Completed, None)?;
@@ -310,6 +346,90 @@ struct ParsedProgress {
     total_bytes: Option<u64>,
     speed_bps: u64,
     eta_seconds: Option<u64>,
+}
+
+/// Escapes `%` as `%%` so `yt-dlp -o` treats target filesystem paths literally rather than
+/// evaluating output template tokens such as `%(title)s` or `%(id)s`.
+pub fn escape_ytdlp_output_template(path: &str) -> String {
+    path.replace('%', "%%")
+}
+
+/// Validates a yt-dlp format selector identifier, rejecting option injection (`-`) and control chars.
+pub fn validate_format_id(fmt: &str) -> Result<String> {
+    let trimmed = fmt.trim();
+    if trimmed.is_empty() {
+        return Err(EngineError::Other(
+            "Format selector must not be empty".into(),
+        ));
+    }
+    if trimmed.starts_with('-') {
+        return Err(EngineError::Other(
+            "Invalid format selector: leading '-' rejected".into(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(EngineError::Other(
+            "Invalid format selector: control characters rejected".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Constructs the strict yt-dlp format selection expression.
+/// For explicit single video format IDs, pairs with best compatible audio,
+/// falling back strictly to the selected video alone (without unrelated /best/ fallback).
+pub fn build_format_selector(fmt: &str) -> Option<String> {
+    let trimmed = fmt.trim();
+    if trimmed.is_empty() || trimmed == "default" || trimmed == "auto" {
+        return None;
+    }
+    if trimmed.starts_with('-') || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let format_arg = if trimmed.starts_with("format:") {
+        trimmed.strip_prefix("format:").unwrap_or(trimmed).trim()
+    } else {
+        trimmed
+    };
+    if format_arg.is_empty()
+        || format_arg.starts_with('-')
+        || format_arg.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+
+    // Map user-friendly quality presets to standard yt-dlp format expressions
+    match format_arg.to_lowercase().as_str() {
+        "best" | "direct" => return Some("bestvideo+bestaudio/best".to_string()),
+        "1080p" | "fhd" => {
+            return Some("bestvideo[height<=1080]+bestaudio/best[height<=1080]/best".to_string())
+        }
+        "720p" | "hd" => {
+            return Some("bestvideo[height<=720]+bestaudio/best[height<=720]/best".to_string())
+        }
+        "480p" | "sd" => {
+            return Some("bestvideo[height<=480]+bestaudio/best[height<=480]/best".to_string())
+        }
+        "audio_only" | "audio" | "audio-best" | "bestaudio" | "ba" => {
+            return Some("bestaudio/best".to_string())
+        }
+        "audio_mp3" => return Some("bestaudio[ext=mp3]/bestaudio/best".to_string()),
+        "audio_m4a" => return Some("bestaudio[ext=m4a]/bestaudio/best".to_string()),
+        _ => {}
+    }
+
+    let is_audio = format_arg.contains("audio")
+        || format_arg.contains("ba")
+        || is_common_audio_format(format_arg);
+    if format_arg.starts_with("hls_") || format_arg.starts_with("dash_") {
+        Some("bestvideo+bestaudio/best".to_string())
+    } else if format_arg.contains('+') || format_arg.contains('/') || is_audio {
+        Some(format_arg.to_string())
+    } else {
+        // If single video format is specified, ensure it pairs with best audio so it's not silent;
+        // fallback strictly to selected video alone without unrelated /best/ substitution
+        Some(format!("{format_arg}+bestaudio/{format_arg}"))
+    }
 }
 
 fn is_common_audio_format(fmt: &str) -> bool {
@@ -369,18 +489,21 @@ fn locate_actual_output_file(target_str: &str) -> Option<PathBuf> {
     let parent = p.parent()?;
     let stem = p.file_stem().and_then(|s| s.to_str())?;
 
-    // Try common alternate extensions directly:
+    // Normalize double extensions emitted by yt-dlp muxing (e.g. .webm.mkv, .mp4.mkv) before fallback probing
+    let orig_name = p.file_name().and_then(|n| n.to_str());
     for ext in ["mp4", "mkv", "webm", "m4a", "opus", "mp3"] {
         let alt = parent.join(format!("{}.{}", stem, ext));
+        if let Some(full_name) = orig_name {
+            let alt_double = parent.join(format!("{}.{}", full_name, ext));
+            if alt_double.exists() && alt_double != alt {
+                if !alt.exists() && fs::rename(&alt_double, &alt).is_ok() {
+                    return Some(alt);
+                }
+                return Some(alt_double);
+            }
+        }
         if alt.exists() {
             return Some(alt);
-        }
-        let alt_double = parent.join(format!("{}.mp4.{}", stem, ext));
-        if alt_double.exists() {
-            if fs::rename(&alt_double, &alt).is_ok() {
-                return Some(alt);
-            }
-            return Some(alt_double);
         }
     }
 
@@ -412,6 +535,36 @@ fn locate_actual_output_file(target_str: &str) -> Option<PathBuf> {
     None
 }
 
+/// Checks whether `file_name` is a yt-dlp temporary/stream fragment specifically belonging to
+/// `stem` (e.g. `{stem}.part`, `{stem}.ytdl`, `{stem}.temp.mp4`, `{stem}.f140.m4a`, `{stem}.f137.mp4.part`).
+/// Unrelated files sharing a prefix such as `{stem}.flac` or `{stem}.final.mkv` are NEVER matched.
+pub(crate) fn is_ytdlp_partial_for_stem(stem: &str, file_name: &str) -> bool {
+    let Some(rest) = file_name.strip_prefix(stem) else {
+        return false;
+    };
+    if !rest.starts_with('.') {
+        return false;
+    }
+    let lower_rest = rest.to_ascii_lowercase();
+    if lower_rest.ends_with(".part")
+        || lower_rest.ends_with(".ytdl")
+        || lower_rest.contains(".temp.")
+    {
+        return true;
+    }
+    // Match yt-dlp intermediate split stream pattern: `.f<digits>[.<ext>]` (e.g. `.f137.mp4`, `.f251.webm`)
+    if let Some(after_f) = lower_rest.strip_prefix(".f") {
+        let digit_len = after_f.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digit_len > 0 {
+            let suffix = &after_f[digit_len..];
+            if suffix.starts_with('.') && suffix.len() > 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn cleanup_partial_files(target_str: &str) {
     let p = Path::new(target_str);
     let _ = fs::remove_file(p);
@@ -427,21 +580,168 @@ pub(crate) fn cleanup_partial_files(target_str: &str) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                    if file_name.starts_with(stem) {
-                        let lower = file_name.to_lowercase();
-                        if lower.ends_with(".part")
-                            || lower.ends_with(".ytdl")
-                            || lower.contains(".temp.")
-                            || (lower.contains(".f")
-                                && !lower.ends_with(".mp4")
-                                && !lower.ends_with(".mkv")
-                                && !lower.ends_with(".webm"))
-                        {
-                            let _ = fs::remove_file(path);
-                        }
+                    if is_ytdlp_partial_for_stem(stem, file_name) {
+                        let _ = fs::remove_file(path);
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_selector_single_video_eliminates_best_fallback() {
+        // Single video formats must pair with best audio, falling back only to the video itself
+        assert_eq!(
+            build_format_selector("160").as_deref(),
+            Some("160+bestaudio/160")
+        );
+        assert_eq!(
+            build_format_selector("395").as_deref(),
+            Some("395+bestaudio/395")
+        );
+        assert_eq!(
+            build_format_selector("230").as_deref(),
+            Some("230+bestaudio/230")
+        );
+        assert_eq!(
+            build_format_selector("format:160").as_deref(),
+            Some("160+bestaudio/160")
+        );
+
+        // Crucial security invariant: never contains /best/ fallback for explicit single video
+        let sel = build_format_selector("160").unwrap();
+        assert!(
+            !sel.contains("/best/"),
+            "Single video selector must not contain /best/ fallback"
+        );
+    }
+
+    #[test]
+    fn test_format_selector_audio_only_preserved() {
+        assert_eq!(build_format_selector("251").as_deref(), Some("251"));
+        assert_eq!(build_format_selector("140").as_deref(), Some("140"));
+        assert_eq!(build_format_selector("opus").as_deref(), Some("opus"));
+        assert_eq!(build_format_selector("m4a").as_deref(), Some("m4a"));
+        assert_eq!(build_format_selector("format:251").as_deref(), Some("251"));
+    }
+
+    #[test]
+    fn test_format_selector_explicit_combo_preserved() {
+        assert_eq!(build_format_selector("230+140").as_deref(), Some("230+140"));
+        assert_eq!(build_format_selector("395+251").as_deref(), Some("395+251"));
+        assert_eq!(
+            build_format_selector("format:230+140").as_deref(),
+            Some("230+140")
+        );
+    }
+
+    #[test]
+    fn test_format_selector_best_and_auto_intact() {
+        assert_eq!(
+            build_format_selector("best").as_deref(),
+            Some("bestvideo+bestaudio/best")
+        );
+        assert_eq!(
+            build_format_selector("direct").as_deref(),
+            Some("bestvideo+bestaudio/best")
+        );
+        assert_eq!(
+            build_format_selector("hls_1").as_deref(),
+            Some("bestvideo+bestaudio/best")
+        );
+        assert_eq!(
+            build_format_selector("dash_1").as_deref(),
+            Some("bestvideo+bestaudio/best")
+        );
+
+        // Auto / default / empty produces None (yt-dlp default behavior)
+        assert_eq!(build_format_selector("auto"), None);
+        assert_eq!(build_format_selector("default"), None);
+        assert_eq!(build_format_selector(""), None);
+        assert_eq!(build_format_selector("   "), None);
+    }
+
+    #[test]
+    fn test_locate_actual_output_file_normalizes_double_extension_safely() {
+        let dir = std::env::temp_dir().join(format!("tori_dl_ext_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let requested = dir.join("Sample Video.webm");
+        let double_ext = dir.join("Sample Video.webm.mkv");
+        fs::write(&double_ext, b"mkvbytes").unwrap();
+
+        let found = locate_actual_output_file(requested.to_str().unwrap()).unwrap();
+        let clean = dir.join("Sample Video.mkv");
+        assert_eq!(found, clean);
+        assert!(clean.exists());
+        assert!(!double_ext.exists());
+
+        // Pre-existing clean target must never be clobbered by rename
+        let req2 = dir.join("Occupied.webm");
+        let occupied_mkv = dir.join("Occupied.mkv");
+        let double2 = dir.join("Occupied.webm.mkv");
+        fs::write(&occupied_mkv, b"existing").unwrap();
+        fs::write(&double2, b"new_muxed").unwrap();
+
+        let found2 = locate_actual_output_file(req2.to_str().unwrap()).unwrap();
+        assert_eq!(found2, double2);
+        assert_eq!(fs::read(&occupied_mkv).unwrap(), b"existing");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sec35_09_cleanup_partial_files_preserves_unrelated_user_files() {
+        let dir = std::env::temp_dir().join(format!("tori_cleanup_sec35_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("song.mp4");
+        let part_file = dir.join("song.mp4.part");
+        let ytdl_file = dir.join("song.mp4.ytdl");
+        let split_video = dir.join("song.f137.mp4");
+        let split_audio = dir.join("song.f251.webm");
+        let temp_file = dir.join("song.temp.mp4");
+
+        // Unrelated user files sharing prefix or `.f` substring MUST survive!
+        let user_flac = dir.join("song.flac");
+        let user_final = dir.join("song.final.mkv");
+        let user_other = dir.join("song_remastered.flac");
+
+        for p in [
+            &target,
+            &part_file,
+            &ytdl_file,
+            &split_video,
+            &split_audio,
+            &temp_file,
+            &user_flac,
+            &user_final,
+            &user_other,
+        ] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        cleanup_partial_files(target.to_str().unwrap());
+
+        assert!(!target.exists());
+        assert!(!part_file.exists());
+        assert!(!ytdl_file.exists());
+        assert!(!split_video.exists());
+        assert!(!split_audio.exists());
+        assert!(!temp_file.exists());
+
+        assert!(user_flac.exists(), "song.flac must NOT be deleted");
+        assert!(user_final.exists(), "song.final.mkv must NOT be deleted");
+        assert!(
+            user_other.exists(),
+            "song_remastered.flac must NOT be deleted"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

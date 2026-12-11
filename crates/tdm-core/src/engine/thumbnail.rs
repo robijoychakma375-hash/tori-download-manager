@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::db::Database;
 use crate::error::{EngineError, Result};
-use crate::hls::muxer::{find_ffmpeg, silent_command};
+use crate::hls::muxer::silent_command;
 use crate::resolver::ssrf::validate_safe_media_url;
 
 const BASE64_ALPHABET: &[u8; 64] =
@@ -116,8 +116,9 @@ pub fn extract_thumbnail_from_video(video_path: &Path, output_path: &Path) -> Re
         )));
     }
 
-    let ffmpeg_bin = find_ffmpeg()
+    let ffmpeg_lease = crate::tools::acquire_global_tool_lease(crate::tools::ToolId::Ffmpeg)
         .ok_or_else(|| EngineError::Other("FFmpeg is required for thumbnail extraction".into()))?;
+    let ffmpeg_bin = ffmpeg_lease.into_path_buf_ref();
 
     if let Some(parent) = output_path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -184,7 +185,7 @@ pub async fn cache_remote_thumbnail(url: &str, output_path: &Path) -> Result<Str
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(crate::resolver::ssrf::ssrf_safe_redirect_policy())
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) TORI/2.0")
         .build()
         .unwrap_or_default();
@@ -285,7 +286,27 @@ pub async fn ensure_cached_thumbnail(
     // 4. If the target video file exists on disk, extract genuine thumbnail frame via FFmpeg
     if let Some(path_str) = target_path {
         let p = Path::new(path_str);
-        if p.exists() {
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        let is_video = matches!(
+            ext.as_str(),
+            "mp4"
+                | "mkv"
+                | "webm"
+                | "mov"
+                | "avi"
+                | "flv"
+                | "ts"
+                | "m4v"
+                | "wmv"
+                | "mpg"
+                | "mpeg"
+                | "3gp"
+        );
+        if is_video && p.exists() {
             if let Ok(data_uri) = extract_thumbnail_from_video(p, &local_file) {
                 let _ = db.update_thumbnail_url(job_id, &data_uri);
                 return Some(data_uri);

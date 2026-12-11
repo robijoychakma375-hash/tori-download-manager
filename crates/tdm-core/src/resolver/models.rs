@@ -59,6 +59,8 @@ pub struct MediaMetadata {
     pub extractor: String,
     pub formats: Vec<ResolvedMediaFormat>,
     pub is_direct_media: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_cached: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +148,8 @@ pub struct PlaylistItem {
     pub thumbnail_url: Option<String>,
     pub channel: Option<String>,
     pub index: usize,
+    #[serde(default)]
+    pub is_available: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

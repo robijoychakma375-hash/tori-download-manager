@@ -1,199 +1,43 @@
-// Platform and transient stream helpers
-function isTransientCdnUrl(url) {
-  if (!url) return false;
-  const lower = url.toLowerCase();
-  return (
-    lower.includes('.fbcdn.net') ||
-    lower.includes('.cdninstagram.com') ||
-    lower.includes('.tiktokcdn.com') ||
-    lower.includes('.googlevideo.com') ||
-    lower.includes('video.twimg.com') ||
-    (lower.includes('oe=') && lower.includes('oh='))
-  );
-}
-
-function isManagedPlatform(urlOrHost) {
-  if (!urlOrHost) return false;
-  const lower = urlOrHost.toLowerCase();
-  return (
-    lower.includes('facebook.com') ||
-    lower.includes('fb.watch') ||
-    lower.includes('instagram.com') ||
-    lower.includes('tiktok.com') ||
-    lower.includes('youtube.com') ||
-    lower.includes('youtu.be') ||
-    lower.includes('twitter.com') ||
-    lower.includes('x.com') ||
-    lower.includes('reddit.com')
-  );
-}
-
-function normalizePlatformUrl(rawUrl) {
-  if (!rawUrl) return { url: '', videoId: '', isSpecific: false, platform: 'unknown' };
-  try {
-    const u = new URL(rawUrl);
-    const host = u.hostname.toLowerCase();
-    const path = u.pathname;
-
-    if (host.includes('facebook.com') || host.includes('fb.watch')) {
-      const v = u.searchParams.get('v');
-      if (v && /^\d+$/.test(v)) {
-        return {
-          url: `https://www.facebook.com/watch/?v=${v}`,
-          videoId: v,
-          isSpecific: true,
-          platform: 'facebook',
-        };
-      }
-
-      if (
-        path === '/' ||
-        path === '' ||
-        path === '/reel' ||
-        path === '/reel/' ||
-        path === '/reels' ||
-        path === '/reels/' ||
-        path === '/watch' ||
-        path === '/watch/'
-      ) {
-        return {
-          url: `https://www.facebook.com${path}`,
-          videoId: '',
-          isSpecific: false,
-          platform: 'facebook',
-        };
-      }
-
-      const reelMatch = path.match(/\/(?:reel|reels)\/([^/?#]+)/i);
-      if (reelMatch && reelMatch[1] && reelMatch[1] !== 'audio') {
-        return {
-          url: `https://www.facebook.com/reel/${reelMatch[1]}`,
-          videoId: reelMatch[1],
-          isSpecific: true,
-          platform: 'facebook',
-        };
-      }
-
-      const shareMatch = path.match(/\/share\/([rv])\/([^/?#]+)/i);
-      if (shareMatch && shareMatch[2]) {
-        const isReel = shareMatch[1].toLowerCase() === 'r';
-        return {
-          url: isReel
-            ? `https://www.facebook.com/reel/${shareMatch[2]}`
-            : `https://www.facebook.com/watch/?v=${shareMatch[2]}`,
-          videoId: shareMatch[2],
-          isSpecific: true,
-          platform: 'facebook',
-        };
-      }
-
-      const videoMatch = path.match(/\/(?:videos|watch|p)\/([^/?#]+)/i);
-      if (videoMatch && videoMatch[1]) {
-        return {
-          url: `https://www.facebook.com/watch/?v=${videoMatch[1]}`,
-          videoId: videoMatch[1],
-          isSpecific: true,
-          platform: 'facebook',
-        };
-      }
-
-      if (host.includes('fb.watch')) {
-        const watchId = path.replace(/^\//, '').split('/')[0];
-        if (watchId) {
-          return {
-            url: `https://fb.watch/${watchId}`,
-            videoId: watchId,
-            isSpecific: true,
-            platform: 'facebook',
-          };
-        }
-      }
-
-      return {
-        url: `${u.origin}${path}`,
-        videoId: '',
-        isSpecific: false,
-        platform: 'facebook',
-      };
-    }
-
-    if (host.includes('youtube.com')) {
-      const v = u.searchParams.get('v');
-      if (v) {
-        return {
-          url: `https://${u.hostname}/watch?v=${v}`,
-          videoId: v,
-          isSpecific: true,
-          platform: 'youtube',
-        };
-      }
-    } else if (host.includes('youtu.be')) {
-      const v = path.replace(/^\//, '').split('/')[0];
-      if (v) {
-        return {
-          url: `https://youtu.be/${v}`,
-          videoId: v,
-          isSpecific: true,
-          platform: 'youtube',
-        };
-      }
-    } else if (host.includes('instagram.com')) {
-      const match = path.match(/\/(?:reel|reels|p)\/([^/?#]+)/i);
-      if (match && match[1]) {
-        return {
-          url: `https://www.instagram.com/reel/${match[1]}/`,
-          videoId: match[1],
-          isSpecific: true,
-          platform: 'instagram',
-        };
-      }
-    }
-
-    return {
-      url: rawUrl,
-      videoId: rawUrl,
-      isSpecific: true,
-      platform: 'generic',
-    };
-  } catch (_) {
-    return { url: rawUrl, videoId: rawUrl, isSpecific: false, platform: 'unknown' };
-  }
-}
-
-function cleanMediaTitle(rawTitle, fallbackId = 'media') {
-  if (!rawTitle) return fallbackId;
-  let t = String(rawTitle).trim();
-  t = t.replace(/^\(\d+\)\s*/, '');
-  t = t.replace(/\s*[-—|•]\s*(?:YouTube|Vimeo|Facebook|Instagram|TikTok)$/i, '');
-  if (!t || t.toLowerCase() === 'facebook' || t.toLowerCase() === 'home') {
-    return fallbackId ? `Facebook Reel · ${fallbackId}` : 'Facebook Video';
-  }
-  return t;
-}
-
 /**
- * TORI Download Manager — Extension Popup Controller
- * Implements Design Source A with real Native Messaging engine integration.
+ * TORI Browser Companion — Toolbar Popup Controller
+ * Implements IDM popup layout (tori-extension.html) with live backend state checks,
+ * Open TORI handoff/launch, settings sync, and genuine page media quick download.
  */
 
-const P = {
+const ACCENTS = ['indigo', 'ocean', 'emerald', 'rose'];
+
+const SVG_PATHS = {
+  play: 'M9 6.5v11l9-5.5z',
+  music: 'M9 18V6l10-2v12M7 20a2 2 0 100-4 2 2 0 000 4zM17 18a2 2 0 100-4 2 2 0 000 4z',
   dl: 'M12 4v10M8 10l4 4 4-4M5 19h14',
-  cp: 'M9 9h10v11H9zM5 15V4h10',
-  set: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 7a2 2 0 100 .01M8 17a2 2 0 100 .01',
-  op: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
-  ck: 'M5 12l5 5 9-10',
 };
 
-const G = {
-  Video: ['#ff453a', 'M9 6.5v11l9-5.5z'],
-  Music: ['#ff375f', 'M9 18V6l10-2v12M7 20a2 2 0 100-4 2 2 0 000 4zM17 18a2 2 0 100-4 2 2 0 000 4z'],
-  Compressed: ['#bf5af2', 'M12 3v10M10 6h4M10 9h4M8 13h8v6H8z'],
-  Other: ['#8e8e93', 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z'],
-};
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
-function chip(k) {
-  const meta = G[k] || G.Other;
-  return `<i class="ft" style="--c:${meta[0]}"><svg viewBox="0 0 24 24"><path d="${meta[1]}"/></svg></i>`;
+function resolveTheme(themePref) {
+  if (themePref === 'dark') return 'dark';
+  if (themePref === 'system') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return 'light';
+}
+
+function applyAppearance(settings) {
+  const root = document.documentElement;
+  const theme = resolveTheme(settings?.theme || 'light');
+  const accent = ACCENTS.includes(settings?.accent) ? settings.accent : 'indigo';
+  root.dataset.theme = theme;
+  if (accent === 'indigo') {
+    root.removeAttribute('data-accent');
+  } else {
+    root.dataset.accent = accent;
+  }
 }
 
 function formatBytes(bytes) {
@@ -206,15 +50,11 @@ function formatBytes(bytes) {
     i++;
   }
   if (i === 0) return `${val} B`;
-  const formatted = val < 100 ? (val.toFixed(1).endsWith('.0') ? val.toFixed(0) : val.toFixed(1)) : val.toFixed(0);
+  const formatted =
+    val < 100 ? (val.toFixed(1).endsWith('.0') ? val.toFixed(0) : val.toFixed(1)) : val.toFixed(0);
   return `${formatted} ${units[i]}`;
 }
 
-// Format filesize display strictly following Gate 12.5.2 priority:
-// 1. Exact filesize when reliably available: "24.6 MB"
-// 2. Otherwise filesize_approx: "~24.6 MB"
-// 3. Otherwise duration × bitrate estimate: "~24.6 MB"
-// 4. Otherwise: "Size unknown"
 function formatFilesizeDisplay(fmt, durationSeconds) {
   if (!fmt) return 'Size unknown';
   const fType = String(fmt.filesize_type || '').toLowerCase();
@@ -231,547 +71,466 @@ function formatFilesizeDisplay(fmt, durationSeconds) {
   const br = fmt.bitrate_kbps || 0;
   if (dur > 0 && br > 0) {
     const est = Math.round((dur * br * 1000) / 8);
-    if (est > 0) {
-      return `~${formatBytes(est)}`;
-    }
+    if (est > 0) return `~${formatBytes(est)}`;
   }
   return 'Size unknown';
 }
 
-function showToast(text, isError = false) {
-  const el = document.getElementById('toast');
-  if (!el) return;
-  el.innerHTML = `<i class="ft" style="--c:${isError ? '#e5484d' : '#30c75e'}"><svg viewBox="0 0 24 24"><path d="${P.ck}"/></svg></i><span>${text}</span>`;
-  el.classList.add('on');
-  clearTimeout(showToast.timer);
-  showToast.timer = setTimeout(() => el.classList.remove('on'), 2000);
+function chipIcon(isAudio) {
+  const color = isAudio ? '#ff375f' : '#ff453a';
+  const path = isAudio ? SVG_PATHS.music : SVG_PATHS.play;
+  return `<span class="ft" style="--c:${color}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="${path}"/></svg></span>`;
 }
 
-document.addEventListener('DOMContentLoaded', async () => {
+document.addEventListener('DOMContentLoaded', () => {
+  const mainEl = document.getElementById('main');
   const statusPill = document.getElementById('statusPill');
-  const statusText = document.getElementById('statusText');
-  const captureToggle = document.getElementById('captureToggle');
+  const stTxt = document.getElementById('stTxt');
+  const capSwMain = document.getElementById('capSwMain');
+  const connBanner = document.getElementById('connBanner');
+  const connBannerTxt = document.getElementById('connBannerTxt');
+  const btnReconnect = document.getElementById('btnReconnect');
+  const mediaSection = document.getElementById('mediaSection');
   const mediaCountHeader = document.getElementById('mediaCountHeader');
   const mediaList = document.getElementById('mediaList');
-  const recentList = document.getElementById('recentList');
-  const openToriBtn = document.getElementById('openToriBtn');
-  const optionsBtn = document.getElementById('optionsBtn');
+  const btnRefreshMedia = document.getElementById('btnRefreshMedia');
+  const popupNotice = document.getElementById('popupNotice');
+  const openBtn = document.getElementById('open');
+  const openLabel = document.getElementById('openLabel');
+  const gearBtn = document.getElementById('gear');
 
-  // 1. Sync theme from options/storage
-  chrome.storage.local.get(['tori_theme', 'tori_settings'], (res) => {
-    const theme = res.tori_theme || res.tori_settings?.theme || 'system';
-    const isDark =
-      theme === 'dark' ||
-      (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+  let currentSettings = { cap: true, theme: 'light', accent: 'indigo', port: 6800 };
+  let currentConnState = 'connecting';
+  let noticeTimer = null;
+  let openInFlight = false;
+  let checkInFlight = false;
 
-    if (res.tori_settings && typeof res.tori_settings.cap === 'boolean') {
-      captureToggle.checked = res.tori_settings.cap;
+  function showNotice(text, kind = 'info', durationMs = 2600) {
+    if (!popupNotice) return;
+    if (!text) {
+      popupNotice.hidden = true;
+      popupNotice.textContent = '';
+      popupNotice.className = 'notice-bar';
+      return;
+    }
+    popupNotice.textContent = text;
+    popupNotice.className = `notice-bar ${kind === 'error' ? 'err' : kind === 'ok' ? 'ok' : ''}`.trim();
+    popupNotice.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      popupNotice.hidden = true;
+    }, durationMs);
+  }
+
+  function setStatus(state, port, detailMsg) {
+    currentConnState = state;
+    statusPill.className = `st ${state}`;
+    mainEl.classList.toggle('on', state === 'connected');
+
+    if (state === 'connected') {
+      stTxt.textContent = port ? `Connected · :${port}` : 'Connected';
+      statusPill.title = `Connected to TORI Desktop on 127.0.0.1:${port || currentSettings.port}`;
+      connBanner.hidden = true;
+    } else if (state === 'connecting') {
+      stTxt.textContent = 'Connecting…';
+      statusPill.title = 'Checking live TORI Desktop connection…';
+      connBanner.hidden = true;
+    } else if (state === 'reconnecting') {
+      stTxt.textContent = 'Reconnecting…';
+      statusPill.title = 'Reconnecting to TORI Desktop…';
+      connBanner.hidden = false;
+      connBannerTxt.textContent = 'Attempting to reach or pair with TORI Desktop…';
+      btnReconnect.disabled = true;
+    } else if (state === 'disconnected') {
+      stTxt.textContent = 'Disconnected';
+      statusPill.title = detailMsg || 'TORI Desktop is running but unpaired or disconnected.';
+      connBanner.hidden = false;
+      connBannerTxt.textContent = detailMsg || 'Pairing required to communicate with TORI.';
+      btnReconnect.disabled = false;
+      btnReconnect.textContent = 'Reconnect';
+    } else {
+      // Desktop unavailable
+      stTxt.textContent = 'Desktop unavailable';
+      statusPill.title = detailMsg || 'TORI Desktop is not running or unreachable.';
+      connBanner.hidden = false;
+      connBannerTxt.textContent = detailMsg || 'TORI Desktop is not responding on local port.';
+      btnReconnect.disabled = false;
+      btnReconnect.textContent = 'Reconnect';
+    }
+  }
+
+  // Never trust cached connection status on open — start in Connecting... and verify live.
+  setStatus('connecting');
+
+  function syncSettingsFromStorage() {
+    chrome.storage.local.get(['tori_settings', 'tori_theme', 'tori_accent'], (res) => {
+      const stored = res?.tori_settings || {};
+      currentSettings = {
+        ...currentSettings,
+        ...stored,
+        theme: stored.theme || res?.tori_theme || 'light',
+        accent: stored.accent || res?.tori_accent || 'indigo',
+      };
+      capSwMain.checked = currentSettings.cap !== false;
+      applyAppearance(currentSettings);
+    });
+  }
+
+  syncSettingsFromStorage();
+
+  const mqlDark = window.matchMedia('(prefers-color-scheme: dark)');
+  const onMqlChange = () => {
+    if (currentSettings.theme === 'system') applyAppearance(currentSettings);
+  };
+  mqlDark.addEventListener('change', onMqlChange);
+
+  chrome.storage.onChanged.addListener((changes) => {
+    if (changes.tori_settings || changes.tori_theme || changes.tori_accent) {
+      syncSettingsFromStorage();
     }
   });
 
-  // 2. Capture toggle handler
-  captureToggle.addEventListener('change', () => {
+  // Capture Downloads toggle
+  capSwMain.addEventListener('change', () => {
+    const enabled = capSwMain.checked;
     chrome.storage.local.get(['tori_settings'], (res) => {
-      const settings = res.tori_settings || {};
-      settings.cap = captureToggle.checked;
-      chrome.storage.local.set({ tori_settings: settings });
-      showToast(captureToggle.checked ? 'Capture enabled' : 'Capture disabled');
+      const next = { ...(res?.tori_settings || {}), cap: enabled };
+      chrome.storage.local.set({ tori_settings: next }, () => {
+        showNotice(enabled ? 'Download capture enabled' : 'Download capture paused', 'ok');
+      });
     });
   });
 
-  // 3. Open Tori button handler
-  openToriBtn.addEventListener('click', () => {
-    showToast('Opening Tori…');
-    chrome.runtime.sendMessage({ action: 'SHOW_DESKTOP' }, () => {
+  // Live Connectivity Verification
+  function checkLiveConnection() {
+    if (checkInFlight) return;
+    checkInFlight = true;
+
+    const timer = setTimeout(() => {
+      if (!checkInFlight) return;
+      checkInFlight = false;
+      setStatus('unavailable', currentSettings.port, 'Desktop health check timed out.');
+    }, 4500);
+
+    chrome.runtime.sendMessage({ action: 'PING_DESKTOP', passive: true }, (res) => {
+      clearTimeout(timer);
+      checkInFlight = false;
+      if (chrome.runtime.lastError || !res) {
+        setStatus('unavailable', currentSettings.port, 'Background worker unavailable.');
+        return;
+      }
+      if (res.status === 'ok' && res.authenticated) {
+        setStatus('connected', res.port || currentSettings.port);
+      } else if (res.status === 'unpaired' || res.status === 'disconnected') {
+        setStatus('disconnected', res.port || currentSettings.port, res.message);
+      } else {
+        setStatus('unavailable', res.port || currentSettings.port, res.message);
+      }
+    });
+  }
+
+  function triggerReconnect() {
+    if (checkInFlight) return;
+    checkInFlight = true;
+    setStatus('reconnecting', currentSettings.port);
+
+    const timer = setTimeout(() => {
+      if (!checkInFlight) return;
+      checkInFlight = false;
+      setStatus('unavailable', currentSettings.port, 'Reconnect timed out. Launch TORI Desktop and retry.');
+    }, 8000);
+
+    chrome.runtime.sendMessage({ action: 'RECONNECT_DESKTOP' }, (res) => {
+      clearTimeout(timer);
+      checkInFlight = false;
+      if (chrome.runtime.lastError || !res) {
+        setStatus('unavailable', currentSettings.port, 'Could not reach TORI Desktop.');
+        return;
+      }
+      if (res.status === 'ok' && res.authenticated) {
+        setStatus('connected', res.port || currentSettings.port);
+        showNotice('Connected to TORI Desktop', 'ok');
+        loadActiveTabMedia();
+      } else if (res.status === 'unpaired' || res.status === 'disconnected') {
+        setStatus('disconnected', res.port || currentSettings.port, res.message);
+        showNotice(res.message || 'Pairing required', 'error');
+      } else {
+        setStatus('unavailable', res.port || currentSettings.port, res.message);
+        showNotice(res.message || 'TORI Desktop is unavailable', 'error');
+      }
+    });
+  }
+
+  btnReconnect.addEventListener('click', triggerReconnect);
+  statusPill.addEventListener('click', () => {
+    if (currentConnState === 'disconnected' || currentConnState === 'unavailable') {
+      triggerReconnect();
+    } else {
+      setStatus('connecting', currentSettings.port);
+      checkLiveConnection();
+    }
+  });
+
+  checkLiveConnection();
+  const statusPollTimer = setInterval(() => {
+    if (currentConnState !== 'reconnecting') {
+      checkLiveConnection();
+    }
+  }, 3500);
+
+  // Open TORI Desktop cleanly (restore if running, start via Native Messaging if closed, never duplicate)
+  openBtn.addEventListener('click', () => {
+    if (openInFlight) return;
+    openInFlight = true;
+    openBtn.disabled = true;
+    openLabel.textContent = 'Opening…';
+
+    let settled = false;
+    const resetOpenUi = () => {
+      openInFlight = false;
+      openBtn.disabled = false;
+      openLabel.textContent = 'Open Tori';
+    };
+
+    const timeoutGuard = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resetOpenUi();
+      showNotice('Timed out waiting for TORI Desktop. Make sure TORI is installed.', 'error', 4000);
+    }, 10000);
+
+    chrome.runtime.sendMessage({ action: 'SHOW_DESKTOP' }, (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutGuard);
+      resetOpenUi();
+
+      const err = chrome.runtime.lastError;
+      if (err) {
+        showNotice(err.message || 'Could not reach background extension worker.', 'error', 4000);
+        return;
+      }
+      if (res && res.status === 'ok') {
+        checkLiveConnection();
+        window.close();
+      } else {
+        const msg = res?.message || res?.error || 'Could not launch or reach TORI Desktop.';
+        setStatus('unavailable', currentSettings.port, msg);
+        showNotice(msg, 'error', 4500);
+      }
+    });
+  });
+
+  // Settings action -> opens Options page cleanly
+  gearBtn.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ action: 'OPEN_OPTIONS' }, () => {
       window.close();
     });
   });
 
-  // 4. Options button handler
-  optionsBtn.addEventListener('click', () => {
-    chrome.runtime.openOptionsPage();
-  });
+  // Genuine active-tab media inspection (shown ONLY when real media exists)
+  function sendDownloadWithTimeout(payload, btn, onDoneLabel) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const prevText = btn.textContent;
+    btn.textContent = 'Sending…';
 
-  // 5. Check desktop connection status
-  function setStatus(state, port, latency) {
-    if (state === 'connected') {
-      statusPill.className = 'st';
-      statusText.textContent = `Connected · 127.0.0.1:${port || 6800}`;
-    } else if (state === 'unpaired') {
-      statusPill.className = 'st wait';
-      statusText.textContent = 'Pairing Required (Click to Pair)';
-    } else if (state === 'connecting') {
-      statusPill.className = 'st conn';
-      statusText.textContent = 'Connecting…';
-    } else {
-      statusPill.className = 'st bad';
-      statusText.textContent = 'Disconnected';
-    }
-  }
-
-  function updateConnectionStatus() {
-    chrome.runtime.sendMessage({ action: 'PING_DESKTOP' }, (res) => {
-      if (
-        chrome.runtime.lastError ||
-        !res ||
-        res.status === 'disconnected' ||
-        res.status === 'error' ||
-        res.status === 'none'
-      ) {
-        setStatus('disconnected', res?.port);
-      } else if (res.status === 'unpaired') {
-        setStatus('unpaired', res.port);
-      } else if (res.status === 'ok' && res.authenticated) {
-        setStatus('connected', res.port, res.latency);
-      } else {
-        setStatus('disconnected', res?.port);
-      }
-    });
-  }
-
-  // Set initial Connecting status immediately upon popup open
-  setStatus('connecting');
-  updateConnectionStatus();
-
-  // Bounded status polling while popup is open
-  const statusPollTimer = setInterval(updateConnectionStatus, 3000);
-  window.addEventListener('unload', () => clearInterval(statusPollTimer));
-
-  statusPill.addEventListener('click', () => {
-    if (statusPill.classList.contains('wait') || statusPill.classList.contains('bad')) {
-      setStatus('connecting');
-      showToast('Connecting / Pairing with Tori…');
-      chrome.runtime.sendMessage({ action: 'INITIATE_PAIRING' }, (res) => {
-        if (res && res.ok) {
-          showToast('Paired with Tori!');
-          updateConnectionStatus();
-        } else {
-          showToast(res?.error || 'Could not pair. Make sure Tori is running.', true);
-          updateConnectionStatus();
-        }
-      });
-    }
-  });
-
-  // 6. Query media on current tab with dynamic per-tab identity support
-  let resolutionPollTimer = null;
-  let resolutionPollCount = 0;
-
-  function stopResolutionPolling() {
-    if (resolutionPollTimer) {
-      clearInterval(resolutionPollTimer);
-      resolutionPollTimer = null;
-    }
-  }
-
-  function startResolutionPolling(tab) {
-    if (resolutionPollTimer) return;
-    resolutionPollCount = 0;
-    resolutionPollTimer = setInterval(() => {
-      resolutionPollCount++;
-      if (resolutionPollCount > 20) {
-        stopResolutionPolling();
-        renderResolutionError('Resolution timed out after 20 seconds. Platform took too long to respond.', tab);
-        return;
-      }
-      chrome.tabs.sendMessage(tab.id, { action: 'GET_ACTIVE_MEDIA_INFO' }, (info) => {
-        if (!chrome.runtime.lastError && info && info.ok) {
-          if (!info.isResolving) {
-            stopResolutionPolling();
-            if (info.resolvedMeta && Array.isArray(info.resolvedMeta.formats) && info.resolvedMeta.formats.length > 0) {
-              renderResolvedFormats(info.resolvedMeta, tab);
-            } else if (info.resolveError) {
-              renderResolutionError(info.resolveError, tab);
-            } else {
-              loadActiveTabMedia();
-            }
-          }
-        }
-      });
-    }, 1000);
-  }
-
-  function renderResolutionError(errMsg, tab) {
-    stopResolutionPolling();
-    // Check if background webRequest intercepted direct stream candidates for this tab
-    chrome.runtime.sendMessage({ action: 'GET_TAB_MEDIA', tabId: tab.id }, (res) => {
-      const items = res?.media || [];
-      if (items.length > 0) {
-        mediaCountHeader.textContent = `Captured Streams · ${items.length}`;
-        renderDirectItems(items, tab);
-        return;
-      }
-
-      mediaCountHeader.textContent = 'Media Unavailable';
-      mediaList.innerHTML = `
-        <div class="empty-state" style="padding:16px 12px;text-align:center">
-          <div style="font-weight:600;margin-bottom:4px;color:#e5484d">Resolution Failed</div>
-          <div style="font-size:11px;color:var(--mut);line-height:1.4;margin-bottom:12px">${escapeHtml(errMsg)}</div>
-          <button class="btn mb def" id="btnRetryResolution" style="padding:6px 16px">
-            <svg viewBox="0 0 24 24" style="width:14px;height:14px;margin-right:6px"><path d="M1 4v6h6M23 20v-6h-6M20.49 9A9 9 0 005.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 013.51 15"/></svg>
-            Retry Resolution
-          </button>
-        </div>`;
-      const btnRetry = document.getElementById('btnRetryResolution');
-      if (btnRetry) {
-        btnRetry.addEventListener('click', () => {
-          triggerManualResolve(tab);
-        });
-      }
-    });
-  }
-
-  function triggerManualResolve(tab) {
-    stopResolutionPolling();
-    mediaCountHeader.textContent = 'Resolving media on page…';
-    mediaList.innerHTML = `
-      <div class="empty-state" style="padding:20px 12px;text-align:center">
-        <div class="tori-spin"></div>
-        <div style="font-weight:600;margin-bottom:4px">Resolving media formats…</div>
-        <div style="font-size:11px;color:var(--mut);line-height:1.4">Extracting genuine quality streams and formats</div>
-      </div>`;
-
-    // Attempt to notify content script
-    chrome.tabs.sendMessage(tab.id, { action: 'TRIGGER_RESOLVE_MEDIA' }, () => {
-      if (chrome.runtime.lastError) {}
-    });
-
-    const isPlatform = isManagedPlatform(tab.url);
-    const timeoutMs = isPlatform ? 25000 : 13000;
-
-    // Hard safety timeout for popup manual resolve
-    let timedOut = false;
+    let settled = false;
     const timer = setTimeout(() => {
-      timedOut = true;
-      renderResolutionError(`Media resolution timed out (${Math.round(timeoutMs / 1000)}s). Remote host took too long to respond.`, tab);
-    }, timeoutMs);
+      if (settled) return;
+      settled = true;
+      btn.disabled = false;
+      btn.textContent = 'Retry';
+      showNotice('Download request timed out waiting for TORI.', 'error', 3500);
+    }, 15000);
 
-    const norm = normalizePlatformUrl(tab.url);
-    const targetUrl = norm.url || tab.url;
-
-    chrome.runtime.sendMessage({ action: 'RESOLVE_MEDIA', url: targetUrl, tabId: tab.id }, (rRes) => {
+    chrome.runtime.sendMessage(payload, (dlRes) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      if (timedOut) return;
-      if (rRes && rRes.status === 'ok' && rRes.metadata && Array.isArray(rRes.metadata.formats) && rRes.metadata.formats.length > 0) {
-        renderResolvedFormats(rRes.metadata, tab);
+
+      const err = chrome.runtime.lastError;
+      if (err) {
+        btn.disabled = false;
+        btn.textContent = prevText;
+        showNotice(err.message || 'Extension communication failed', 'error', 3500);
+        return;
+      }
+
+      if (dlRes && dlRes.status === 'ok' && dlRes.job_id) {
+        btn.textContent = onDoneLabel;
+        btn.classList.add('ok');
+        showNotice(`Queued in TORI (${dlRes.filename || payload.filename || 'media'})`, 'ok');
+      } else if (dlRes && dlRes.status === 'already_exists') {
+        btn.disabled = false;
+        btn.textContent = 'Active';
+        showNotice('Already in TORI download queue', 'info');
       } else {
-        const errMsg = rRes?.message || 'Media resolution failed. Remote stream unavailable or restricted.';
-        renderResolutionError(errMsg, tab);
+        btn.disabled = false;
+        btn.textContent = 'Retry';
+        showNotice(dlRes?.message || dlRes?.error || 'Download failed', 'error', 3500);
       }
     });
   }
 
-  async function loadActiveTabMedia() {
-    try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tab || !tab.id) return;
-
-      if (tab.url && tab.url.toLowerCase().includes('plex.tv')) {
-        mediaCountHeader.textContent = 'Protected Streaming Content';
-        mediaList.innerHTML = `
-          <div class="empty-state" style="padding:16px 12px;text-align:center">
-            <div style="font-weight:600;margin-bottom:4px;color:#e5484d">DRM-Protected Content</div>
-            <div style="font-size:11px;color:var(--mut);line-height:1.4">watch.plex.tv content is DRM-protected and not licensed for offline download.</div>
-            <div style="font-size:11px;color:var(--mut);margin-top:6px">TORI respects licensing boundaries and does not bypass DRM.</div>
-          </div>`;
-        return;
-      }
-
-      // 1. Try querying active media info from content script
-      chrome.tabs.sendMessage(tab.id, { action: 'GET_ACTIVE_MEDIA_INFO' }, (info) => {
-        if (!chrome.runtime.lastError && info && info.ok) {
-          if (info.isResolving && !info.hasAnyCandidates) {
-            mediaCountHeader.textContent = 'Resolving media on page…';
-            mediaList.innerHTML = `
-              <div class="empty-state" style="padding:20px 12px;text-align:center">
-                <div class="tori-spin"></div>
-                <div style="font-weight:600;margin-bottom:4px">Resolving media on page…</div>
-                <div style="font-size:11px;color:var(--mut);line-height:1.4">Extracting genuine quality streams and formats</div>
-              </div>`;
-            startResolutionPolling(tab);
-            return;
-          }
-
-          if (info.resolveError) {
-            renderResolutionError(info.resolveError, tab);
-            return;
-          }
-
-          if (info.resolvedMeta && Array.isArray(info.resolvedMeta.formats) && info.resolvedMeta.formats.length > 0) {
-            stopResolutionPolling();
-            renderResolvedFormats(info.resolvedMeta, tab);
-            return;
-          }
-        }
-
-        // 2. Fallback: check tab media cache from background
-        chrome.runtime.sendMessage({ action: 'GET_TAB_MEDIA', tabId: tab.id }, (res) => {
-          const items = res?.media || [];
-          mediaCountHeader.textContent = `Media on this page · ${items.length}`;
-
-          if (items.length === 0) {
-            const isPlatform = isManagedPlatform(tab.url);
-            mediaList.innerHTML = `
-              <div class="empty-state" style="padding:16px 12px;text-align:center">
-                <div style="font-weight:600;margin-bottom:4px">${isPlatform ? 'Streaming Media Detected' : 'No direct media stream detected'}</div>
-                <div style="font-size:11px;color:var(--mut);line-height:1.4">${isPlatform ? 'Click below to extract high-definition formats using TORI Universal Resolver.' : 'Streaming platforms (YouTube, Vimeo, Facebook, etc.) require media resolution.'}</div>
-                <button class="btn mb def" id="btnResolveTabMedia" style="margin-top:12px;padding:6px 16px">
-                  <svg viewBox="0 0 24 24" style="width:14px;height:14px;margin-right:6px"><path d="M12 4v10M8 10l4 4 4-4M5 19h14"/></svg>
-                  Resolve Media on Page
-                </button>
-              </div>`;
-
-            const btnResolve = document.getElementById('btnResolveTabMedia');
-            if (btnResolve) {
-              btnResolve.addEventListener('click', () => {
-                triggerManualResolve(tab);
-              });
-            }
-          } else {
-            renderDirectItems(items, tab);
-          }
-        });
-      });
-    } catch (err) {
-      console.warn('Failed to query current tab media:', err);
+  function renderResolvedItems(meta, tab) {
+    const formats = Array.isArray(meta?.formats) ? meta.formats : [];
+    if (formats.length === 0) {
+      mediaSection.hidden = true;
+      return;
     }
-  }
+    mediaSection.hidden = false;
+    mediaCountHeader.textContent = `Detected formats · ${formats.length}`;
+    const topFormats = formats.slice(0, 4);
 
-  function renderResolvedFormats(meta, tab) {
-    const rawTitle = meta.title || '';
-    const fallbackId = meta.id || (tab.url.match(/\/(?:reel|reels)\/([^/?#]+)/i) || [])[1] || 'Facebook Reel';
-    const displayTitle = cleanMediaTitle(rawTitle, fallbackId);
-
-    mediaCountHeader.textContent = `Resolved Formats · ${meta.formats.length}`;
-    showToast(`Found ${meta.formats.length} formats`);
-
-    mediaList.innerHTML = meta.formats
+    mediaList.innerHTML = topFormats
       .map((fmt, idx) => {
         const isAudio = !fmt.has_video && fmt.has_audio;
-        const cat = isAudio ? 'Music' : 'Video';
-        const sizeText = formatFilesizeDisplay(fmt, meta.duration_seconds);
-        const sub = `${(fmt.container || 'mp4').toUpperCase()} · ${sizeText}`;
-
+        const sizeTxt = formatFilesizeDisplay(fmt, meta.duration_seconds);
+        const sub = `${(fmt.container || 'mp4').toUpperCase()} · ${sizeTxt}`;
         return `
         <div class="row">
-          ${chip(cat)}
+          ${chipIcon(isAudio)}
           <div class="t">
-            <b>${escapeHtml(fmt.resolution_label || 'Media')}</b>
-            <span class="s">${escapeHtml(displayTitle.substring(0, 36))} · ${escapeHtml(sub)}</span>
+            <b>${escapeHtml(fmt.resolution_label || meta.title || 'Media')}</b>
+            <span class="s">${escapeHtml(sub)}</span>
           </div>
-          <button class="btn mb def" data-fidx="${idx}">Download</button>
+          <button type="button" class="btn mb" data-fidx="${idx}">Download</button>
         </div>`;
       })
       .join('');
 
-    mediaList.querySelectorAll('button[data-fidx]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const fidx = parseInt(b.dataset.fidx, 10);
-        const selected = meta.formats[fidx];
-        if (!selected) return;
-
-        b.textContent = 'Sending…';
-        b.disabled = true;
-        const correlationId = 'tori_pop_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
-        const safeFilename = `${displayTitle.replace(/[\\/:*?"<>|]/g, '') || 'media'}.${selected.container || 'mp4'}`;
-        const directUrl = selected.direct_stream_url || null;
-        const sourceUrl = directUrl || meta.source_url || tab.url;
-
-        chrome.runtime.sendMessage(
+    mediaList.querySelectorAll('button[data-fidx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.dataset.fidx, 10);
+        const sel = topFormats[idx];
+        if (!sel) return;
+        const safeTitle = String(meta.title || 'media').replace(/[\\/:*?"<>|]/g, '').trim() || 'media';
+        sendDownloadWithTimeout(
           {
             action: 'START_MEDIA_DOWNLOAD',
-            url: sourceUrl,
-            direct_stream_url: directUrl,
-            format_id: selected.format_id,
-            filename: safeFilename,
+            url: meta.source_url || tab.url,
+            direct_stream_url: sel.direct_stream_url || null,
+            format_id: sel.format_id,
+            filename: `${safeTitle}.${sel.container || 'mp4'}`,
             priority: 'high',
-            correlation_id: correlationId,
+            page_url: tab.url,
             thumbnail_url: meta.thumbnail_url || null,
+            user_agent: navigator.userAgent,
           },
-          (dlRes) => {
-            b.disabled = false;
-            if (dlRes && dlRes.status === 'ok' && dlRes.job_id) {
-              b.textContent = 'Queued';
-              b.classList.add('ok');
-              showToast(`Queued in Tori (${dlRes.filename || 'media'})`);
-              loadRecentDownloads();
-            } else {
-              b.textContent = 'Retry';
-              showToast(dlRes?.message || 'Download failed', true);
-            }
-          }
+          btn,
+          'Queued'
         );
       });
     });
   }
 
-  function renderDirectItems(items, tab) {
-    mediaList.innerHTML = items
+  function renderDirectCandidates(items, tab) {
+    const usable = (items || []).filter((c) => c && !c.is_segment && c.type !== 'segment' && c.url);
+    if (usable.length === 0) {
+      mediaSection.hidden = true;
+      return;
+    }
+    mediaSection.hidden = false;
+    mediaCountHeader.textContent = `Media on this page · ${usable.length}`;
+    const topItems = usable.slice(0, 4);
+
+    mediaList.innerHTML = topItems
       .map((item, idx) => {
         const isAudio =
-          item.type === 'audio' ||
-          (item.content_type && item.content_type.startsWith('audio/'));
-        const cat = isAudio ? 'Music' : 'Video';
+          item.type === 'audio' || (item.content_type && item.content_type.startsWith('audio/'));
         const sizeStr = item.size_bytes ? ` · ${formatBytes(item.size_bytes)}` : '';
-        const formatStr = item.format || 'MP4';
-        const sub = `${formatStr}${sizeStr}`;
-
         return `
         <div class="row">
-          ${chip(cat)}
+          ${chipIcon(isAudio)}
           <div class="t">
             <b>${escapeHtml(item.filename || 'media_video')}</b>
-            <span class="s">${escapeHtml(sub)}</span>
+            <span class="s">${escapeHtml((item.format || 'MP4') + sizeStr)}</span>
           </div>
-          <button class="btn mb def" data-idx="${idx}">Download</button>
+          <button type="button" class="btn mb" data-idx="${idx}">Download</button>
         </div>`;
       })
       .join('');
 
     mediaList.querySelectorAll('button[data-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (btn.disabled) return;
         const idx = parseInt(btn.dataset.idx, 10);
-        const target = items[idx];
+        const target = topItems[idx];
         if (!target) return;
-
-        btn.disabled = true;
-        btn.textContent = 'Sending…';
-        const currentUrl = (tab && tab.url) || window.location.href;
-        const isManaged = isManagedPlatform(currentUrl) || isTransientCdnUrl(target.url);
-        const reqPayload = isManaged
-          ? {
-              action: 'START_MEDIA_DOWNLOAD',
-              url: currentUrl,
-              format_id: 'best',
-              filename: target.filename,
-              priority: 'high',
-              page_url: currentUrl,
-              thumbnail_url: target.thumbnail_url || null,
-            }
-          : {
-              action: 'START_DOWNLOAD',
-              url: target.url,
-              filename: target.filename,
-              priority: 'high',
-              page_url: currentUrl,
-              thumbnail_url: target.thumbnail_url || null,
-            };
-
-        chrome.runtime.sendMessage(
-          reqPayload,
-          (dlRes) => {
-            if (dlRes && dlRes.status === 'ok') {
-              btn.textContent = 'Sent';
-              btn.classList.add('ok');
-              showToast('Sent to Tori');
-              loadRecentDownloads();
-            } else if (dlRes && dlRes.status === 'already_exists') {
-              btn.textContent = 'Active';
-              showToast('Already in download queue');
-            } else {
-              btn.disabled = false;
-              btn.textContent = 'Retry';
-              showToast(dlRes?.message || 'Download failed', true);
-            }
-          }
+        sendDownloadWithTimeout(
+          {
+            action: 'START_DOWNLOAD',
+            url: target.url,
+            filename: target.filename,
+            priority: 'high',
+            page_url: tab?.url || '',
+            thumbnail_url: target.thumbnail_url || null,
+            user_agent: navigator.userAgent,
+          },
+          btn,
+          'Queued'
         );
       });
     });
   }
 
-  loadActiveTabMedia();
-
-  // Listen for navigation or media updates on active tab while popup remains open
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg.action === 'MEDIA_NAVIGATED' || msg.action === 'TAB_MEDIA_UPDATED') {
-      stopResolutionPolling();
-      loadActiveTabMedia();
-    } else if (msg.action === 'MEDIA_RESOLVED') {
-      stopResolutionPolling();
-      if (msg.metadata) {
-        chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-          if (tab) renderResolvedFormats(msg.metadata, tab);
-        });
-      }
-    } else if (msg.action === 'MEDIA_RESOLUTION_FAILED') {
-      stopResolutionPolling();
-      chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-        if (tab) renderResolutionError(msg.message || 'Media resolution failed', tab);
-      });
+  async function resolveActiveTab() {
+    const qp = new URLSearchParams(window.location.search).get('tabId');
+    if (qp && /^\d+$/.test(qp)) {
+      try {
+        const targetTab = await chrome.tabs.get(parseInt(qp, 10));
+        if (targetTab && targetTab.url && targetTab.url.startsWith('http')) {
+          return targetTab;
+        }
+      } catch (_) {}
     }
-  });
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab;
+  }
 
-  // 7. Load recent downloads from persistent engine
-  function loadRecentDownloads() {
-    chrome.runtime.sendMessage({ action: 'GET_DOWNLOADS' }, (res) => {
-      const jobs = res?.jobs || [];
-      if (jobs.length === 0) {
-        recentList.innerHTML = '<div class="empty-state">No recent downloads</div>';
+  async function loadActiveTabMedia() {
+    try {
+      const tab = await resolveActiveTab();
+      if (!tab || !tab.id || !tab.url || !tab.url.startsWith('http')) {
+        mediaSection.hidden = true;
         return;
       }
 
-      // Show top 3 recent downloads
-      const recent = jobs.slice(0, 3);
-      recentList.innerHTML = recent
-        .map((j) => {
-          const total = j.total_bytes || 0;
-          const downloaded = j.downloaded_bytes || 0;
-          const percent =
-            total > 0
-              ? Math.min(100, Math.floor((downloaded / total) * 100))
-              : j.state === 'completed'
-              ? 100
-              : 0;
-          const isComplete = j.state === 'completed';
-          const isPaused = j.state === 'paused';
-          const isFailed = j.state === 'failed';
-
-          let statusLabel = `${percent}%`;
-          let barClass = '';
-          if (isComplete) {
-            statusLabel = 'Done';
-            barClass = 'dn';
-          } else if (isPaused) {
-            statusLabel = 'Paused';
-            barClass = 'pz';
-          } else if (isFailed) {
-            statusLabel = 'Failed';
-            barClass = 'pz';
+      chrome.tabs.sendMessage(tab.id, { action: 'GET_ACTIVE_MEDIA_INFO' }, (info) => {
+        if (!chrome.runtime.lastError && info?.ok && info.resolvedMeta?.formats?.length > 0) {
+          renderResolvedItems(info.resolvedMeta, tab);
+          return;
+        }
+        chrome.runtime.sendMessage({ action: 'GET_TAB_MEDIA', tabId: tab.id }, (res) => {
+          if (chrome.runtime.lastError || !res) {
+            mediaSection.hidden = true;
+            return;
           }
-
-          const cat = j.job_type === 'Torrent' ? 'Compressed' : 'Video';
-
-          return `
-          <div class="row">
-            ${chip(cat)}
-            <div class="t">
-              <b>${escapeHtml(j.filename || 'download')}</b>
-              <div class="bar"><i class="${barClass}" style="width:${percent}%"></i></div>
-            </div>
-            <span class="s" style="font-size:11px;font-weight:600;min-width:36px;text-align:right;color:${
-              isComplete ? 'var(--green)' : isFailed ? 'var(--bad)' : 'var(--mut)'
-            }">${statusLabel}</span>
-          </div>`;
-        })
-        .join('');
-    });
+          renderDirectCandidates(res.media || [], tab);
+        });
+      });
+    } catch {
+      mediaSection.hidden = true;
+    }
   }
 
-  loadRecentDownloads();
-  // Refresh recent downloads periodically while popup is open
-  const pollTimer = setInterval(loadRecentDownloads, 2000);
-  window.addEventListener('unload', () => {
-    clearInterval(pollTimer);
-    stopResolutionPolling();
+  btnRefreshMedia.addEventListener('click', async () => {
+    const tab = await resolveActiveTab().catch(() => null);
+    if (tab?.id) {
+      chrome.tabs.sendMessage(tab.id, { action: 'TRIGGER_RESOLVE_MEDIA', force_refresh: true }, () => {
+        if (chrome.runtime.lastError) {
+          /* content script may not be on restricted page */
+        }
+      });
+      setTimeout(loadActiveTabMedia, 400);
+    }
+  });
+
+  loadActiveTabMedia();
+
+  window.addEventListener('pagehide', () => {
+    clearInterval(statusPollTimer);
+    clearTimeout(noticeTimer);
+    mqlDark.removeEventListener('change', onMqlChange);
   });
 });
-
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}

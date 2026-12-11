@@ -1,7 +1,11 @@
+import type { TaskProgressEventV2, TaskStage } from './types/downloadV2';
+export type { TaskProgressEventV2, TaskSnapshotV2, TaskStage } from './types/downloadV2';
+
 export type JobState =
   | 'created'
   | 'probing'
   | 'queued'
+  | 'scheduled'
   | 'downloading'
   | 'pausing'
   | 'paused'
@@ -31,10 +35,18 @@ export interface DownloadJob {
   error_message: string | null;
   created_at: string;
   updated_at: string;
+  scheduled_at?: string | null;
   thumbnail_url?: string | null;
   // Transient UI metrics
   speed_bps?: number;
   eta_seconds?: number | null;
+  // V2 multi-stage & progress tracking
+  v2_stage?: TaskStage;
+  stage_label?: string;
+  seq?: number;
+  run_id?: number;
+  overall_percent?: number | null;
+  processing_percent?: number | null;
 }
 
 export interface ChunkRecord {
@@ -57,21 +69,48 @@ export interface DownloadProgress {
   error_message: string | null;
 }
 
+export interface DownloadStatusDetails {
+  id: string;
+  active_connections: number;
+  max_connections: number;
+  chunks: ChunkRecord[];
+  global_speed_limit_bps: number;
+  job_speed_limit_bps: number;
+}
+
+export interface DownloadCompletionOptions {
+  close_on_complete: boolean;
+  notify_on_complete: boolean;
+  open_on_complete: boolean;
+}
+
 export type DownloadEvent =
   | { type: 'Progress'; payload: DownloadProgress }
+  | { type: 'V2Progress'; payload: TaskProgressEventV2 }
   | { type: 'StateChanged'; payload: { id: string; state: JobState; error: string | null } }
+  | { type: 'Deleted'; payload: { id: string } }
   | { type: 'ShowWindow' }
-  | { type: 'OpenProgressWindow'; payload: { id: string } };
+  | { type: 'HideWindow' }
+  | { type: 'OpenProgressWindow'; payload: { id: string } }
+  | { type: 'OpenPlaylistModal'; payload: { url: string } };
 
-export type CategoryKey =
-  | 'all'
-  | 'unf'
-  | 'fin'
-  | 'Video'
-  | 'Music'
-  | 'Compressed'
-  | 'Programs'
-  | 'Documents';
+export interface PendingPlaylistRequest {
+  request_id: string;
+  url: string;
+}
+
+export type DownloadFilterKey = 'all' | 'run' | 'done' | 'pause' | 'fail';
+
+export interface StatusFilterCounts {
+  all: number;
+  run: number;
+  done: number;
+  pause: number;
+  fail: number;
+}
+
+export type SortField = 'filename' | 'size' | 'status' | 'eta' | 'speed' | 'date';
+export type SortDirection = 'asc' | 'desc';
 
 export interface AppSettings {
   dir: string;
@@ -94,11 +133,12 @@ export interface AppSettings {
   port?: number;
   key?: string;
   cap?: boolean;
-  theme: 'light' | 'dark' | 'system';
-  accent?: 'indigo' | 'ocean' | 'emerald' | 'rose';
-  motion: boolean;
-  details?: boolean;
+  showSpeedGraph?: boolean;
+  compactRows?: boolean;
+  lowResourceMode?: boolean;
+  ultraFast?: boolean;
   showDownloadPopup?: 'always' | 'on_start' | 'never';
+  alwaysOnTop?: boolean;
   closeToTray?: boolean;
   autoCheckUpdates?: boolean;
   lastUpdateCheck?: number;
@@ -113,6 +153,7 @@ export interface PlaylistItem {
   thumbnail_url: string | null;
   channel: string | null;
   index: number;
+  is_available?: boolean | null;
 }
 
 export interface PlaylistMetadata {
@@ -158,4 +199,117 @@ export interface MediaMetadata {
   extractor: string;
   formats: ResolvedMediaFormat[];
   is_direct_media: boolean;
+}
+
+export type ExternalToolId = 'yt-dlp' | 'ffmpeg' | 'ffprobe';
+
+export type ExternalToolUpdateStatus =
+  | 'up_to_date'
+  | 'checking'
+  | 'update_available'
+  | 'downloading'
+  | 'verifying'
+  | 'testing'
+  | 'pending_activation'
+  | 'installing'
+  | 'updated'
+  | 'update_failed'
+  | 'rolled_back'
+  | 'source_untrusted';
+
+export interface ExternalToolsSettings {
+  auto_update: boolean;
+  check_interval_hours: number;
+  auto_install: boolean;
+  notify_on_update: boolean;
+  defer_while_in_use: boolean;
+}
+
+export interface ExternalToolRecord {
+  tool_id: ExternalToolId;
+  display_name: string;
+  installed_version: string | null;
+  available_version: string | null;
+  active_binary_path: string | null;
+  source: string;
+  platform: string;
+  architecture: string;
+  artifact_sha256: string | null;
+  installed_at: string | null;
+  last_checked_at: string | null;
+  last_updated_at: string | null;
+  last_successful_version: string | null;
+  update_status: ExternalToolUpdateStatus;
+  last_error: string | null;
+  rollback_available: boolean;
+  rollback_version: string | null;
+  rollback_binary_path: string | null;
+  pending_version: string | null;
+  pending_binary_path: string | null;
+  failed_versions: string[];
+}
+
+export interface ExternalToolHistoryEntry {
+  id: number;
+  tool_id: string;
+  action: string;
+  from_version: string | null;
+  to_version: string | null;
+  status: string;
+  source: string | null;
+  artifact_sha256: string | null;
+  trust_level: string | null;
+  message: string | null;
+  created_at: string;
+}
+
+export interface ExternalToolsSchedulerState {
+  last_successful_check_at: string | null;
+  last_attempt_at: string | null;
+  consecutive_failures: number;
+  next_retry_after: string | null;
+  last_error: string | null;
+}
+
+export interface ExternalToolsManifestStatus {
+  verification_status: string;
+  current_revision: number | null;
+  last_verified_at: string | null;
+  published_at: string | null;
+  expires_at: string | null;
+  trusted_source_status: string;
+  signing_key_id: string | null;
+  signing_key_purpose: string | null;
+  next_scheduled_check_at: string | null;
+  last_failure: string | null;
+}
+
+export interface ExternalToolsSnapshot {
+  tools: ExternalToolRecord[];
+  settings: ExternalToolsSettings;
+  scheduler: ExternalToolsSchedulerState;
+  checking: boolean;
+  active_yt_dlp_leases: number;
+  active_ffmpeg_leases: number;
+  active_ffprobe_leases: number;
+  manifest_status?: ExternalToolsManifestStatus;
+}
+
+export interface ExternalToolProgressEvent {
+  tool_id: ExternalToolId;
+  status: ExternalToolUpdateStatus;
+  stage: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  speed_bps: number;
+  message: string | null;
+}
+
+export interface ExternalToolNotificationEvent {
+  kind: string;
+  tool_id: ExternalToolId;
+  title: string;
+  body: string;
+  version: string | null;
+  timestamp: string;
 }

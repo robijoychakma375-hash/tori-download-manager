@@ -1,127 +1,106 @@
-import React, { useMemo } from 'react';
-import type { CategoryKey, DownloadJob } from '../types';
-import { typeOfJob, getChipSrc } from '../utils';
+import React from 'react';
+import type { DownloadFilterKey, StatusFilterCounts } from '../types';
+import { ToriIcon, ToriLogo, type ToriIconName } from './Icons';
 
 interface SideBarProps {
-  currentCategory: CategoryKey;
-  onSelectCategory: (cat: CategoryKey) => void;
-  downloads: DownloadJob[];
+  activeView: 'main' | 'settings';
+  currentFilter: DownloadFilterKey;
+  counts: StatusFilterCounts;
+  hasUpdateNotification: boolean;
+  onSelectFilter: (filter: DownloadFilterKey) => void;
+  onOpenSettings: () => void;
+  onOpenAbout: () => void;
+  onExit: () => void;
 }
 
-interface NavItem {
-  key: CategoryKey;
-  label: string;
-}
-
-const LIBRARY_ITEMS: NavItem[] = [
-  { key: 'all', label: 'All Downloads' },
-  { key: 'unf', label: 'Unfinished' },
-  { key: 'fin', label: 'Finished' },
+const FILTER_ITEMS: { key: DownloadFilterKey; label: string; icon: ToriIconName }[] = [
+  { key: 'all', label: 'All Downloads', icon: 'all' },
+  { key: 'run', label: 'Downloading', icon: 'run' },
+  { key: 'done', label: 'Completed', icon: 'done' },
+  { key: 'pause', label: 'Paused', icon: 'pause' },
+  { key: 'fail', label: 'Failed', icon: 'fail' },
 ];
 
-const CATEGORY_ITEMS: NavItem[] = [
-  { key: 'Video', label: 'Video' },
-  { key: 'Music', label: 'Music' },
-  { key: 'Compressed', label: 'Compressed' },
-  { key: 'Programs', label: 'Programs' },
-  { key: 'Documents', label: 'Documents' },
-];
+export const SideBar: React.FC<SideBarProps> = React.memo(
+  ({
+    activeView,
+    currentFilter,
+    counts,
+    hasUpdateNotification,
+    onSelectFilter,
+    onOpenSettings,
+    onOpenAbout,
+    onExit,
+  }) => {
+    return (
+      <aside className="side" aria-label="Primary Navigation">
+        <div className="lg">
+          <ToriLogo size={136} variant="512" />
+        </div>
 
-export const SideBar: React.FC<SideBarProps> = ({
-  currentCategory,
-  onSelectCategory,
-  downloads,
-}) => {
-  const counts = useMemo(() => {
-    let unf = 0;
-    let fin = 0;
-    let video = 0;
-    let music = 0;
-    let compressed = 0;
-    let programs = 0;
-    let documents = 0;
+        <nav className="snav-list" aria-label="Download Filters">
+          {FILTER_ITEMS.map(({ key, label, icon }) => {
+            const isSelected = activeView === 'main' && currentFilter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                className={`nv ${isSelected ? 'on' : ''}`}
+                data-filter={key}
+                aria-current={isSelected ? 'page' : undefined}
+                onClick={() => onSelectFilter(key)}
+              >
+                <ToriIcon name={icon} />
+                <span>{label}</span>
+                <em>{counts[key]}</em>
+              </button>
+            );
+          })}
+        </nav>
 
-    for (let i = 0; i < downloads.length; i++) {
-      const d = downloads[i];
-      if (d.state === 'completed') {
-        fin++;
-      } else {
-        unf++;
-      }
-      const cat = typeOfJob(d);
-      if (cat === 'Video') video++;
-      else if (cat === 'Music') music++;
-      else if (cat === 'Compressed') compressed++;
-      else if (cat === 'Programs') programs++;
-      else if (cat === 'Documents') documents++;
-    }
+        <div className="sp" role="separator" />
 
-    return {
-      all: downloads.length,
-      unf,
-      fin,
-      Video: video,
-      Music: music,
-      Compressed: compressed,
-      Programs: programs,
-      Documents: documents,
-    };
-  }, [downloads]);
+        <button
+          type="button"
+          className={`nv s ${activeView === 'settings' ? 'on' : ''}`}
+          data-nav="settings"
+          aria-current={activeView === 'settings' ? 'page' : undefined}
+          onClick={onOpenSettings}
+        >
+          <ToriIcon name="set" />
+          <span>Settings</span>
+          {hasUpdateNotification && <em className="dot" aria-label="Update available" />}
+        </button>
 
-  const getCount = (cat: CategoryKey): number => {
-    return counts[cat] ?? 0;
-  };
+        <button
+          type="button"
+          className="nv s"
+          data-nav="about"
+          onClick={onOpenAbout}
+        >
+          <ToriIcon name="inf" />
+          <span>About</span>
+          {hasUpdateNotification && <em className="dot" aria-label="Update available" />}
+        </button>
 
-  return (
-    <div id="side">
-      <h6>Library</h6>
-      {LIBRARY_ITEMS.map(({ key, label }) => {
-        const isSelected = currentCategory === key;
-        return (
-          <div
-            key={key}
-            className={`si ${isSelected ? 'on' : ''}`}
-            onClick={() => onSelectCategory(key)}
-          >
-            <span className="sn">
-              <img
-                src={getChipSrc(key)}
-                alt={label}
-                width={19}
-                height={19}
-                style={{ borderRadius: '5.5px' }}
-              />
-              {label}
-            </span>
-            <em>{getCount(key)}</em>
-          </div>
-        );
-      })}
+        <button
+          type="button"
+          className="nv s"
+          data-nav="exit"
+          onClick={onExit}
+        >
+          <ToriIcon name="ex" />
+          <span>Exit</span>
+        </button>
 
-      <h6>Categories</h6>
-      {CATEGORY_ITEMS.map(({ key, label }) => {
-        const isSelected = currentCategory === key;
-        return (
-          <div
-            key={key}
-            className={`si ${isSelected ? 'on' : ''}`}
-            onClick={() => onSelectCategory(key)}
-          >
-            <span className="sn">
-              <img
-                src={getChipSrc(key)}
-                alt={label}
-                width={19}
-                height={19}
-                style={{ borderRadius: '5.5px' }}
-              />
-              {label}
-            </span>
-            <em>{getCount(key)}</em>
-          </div>
-        );
-      })}
-    </div>
-  );
-};
-
+        <div className="tag">
+          Download Faster
+          <br />
+          Live Better
+          <i aria-hidden="true" />
+        </div>
+      </aside>
+    );
+  }
+);
+SideBar.displayName = 'SideBar';

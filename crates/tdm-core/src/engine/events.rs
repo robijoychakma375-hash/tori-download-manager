@@ -5,15 +5,22 @@ use tokio::sync::broadcast;
 #[serde(tag = "type", content = "payload")]
 pub enum DownloadEvent {
     Progress(DownloadProgress),
+    V2Progress(crate::v2::progress::TaskProgressEventV2),
     StateChanged {
         id: String,
         state: JobState,
         error: Option<String>,
     },
+    Deleted {
+        id: String,
+    },
     ShowWindow,
     HideWindow,
     OpenProgressWindow {
         id: String,
+    },
+    OpenPlaylistModal {
+        url: String,
     },
 }
 

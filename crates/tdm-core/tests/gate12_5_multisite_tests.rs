@@ -311,6 +311,9 @@ async fn test_gate12_5_real_public_facebook_video_extraction_download_and_ffprob
         is_resumable: true,
         chunk_count: 1,
         thumbnail_url: None,
+        referer: None,
+        user_agent: None,
+        scheduled_at: None,
         error_message: None,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
@@ -434,6 +437,24 @@ fn test_gate12_5_1_facebook_reel_url_normalization_and_validation() {
         err_login.contains("Authentication required on the host platform"),
         "login.php must be classified as authentication required"
     );
+}
+
+#[test]
+fn test_gate17_2_vimeo_url_normalization() {
+    // 1. Direct numeric video path normalizes to player.vimeo.com embed
+    let u1 = normalize_platform_media_url("https://vimeo.com/27246366")
+        .expect("Should normalize Vimeo video URL");
+    assert_eq!(u1, "https://player.vimeo.com/video/27246366");
+
+    // 2. Staff picks channel path normalizes to player.vimeo.com embed
+    let u2 = normalize_platform_media_url("https://vimeo.com/channels/staffpicks/27246366")
+        .expect("Should normalize channel Vimeo video URL");
+    assert_eq!(u2, "https://player.vimeo.com/video/27246366");
+
+    // 3. Already canonical player.vimeo.com is preserved
+    let u3 = normalize_platform_media_url("https://player.vimeo.com/video/27246366")
+        .expect("Should preserve player.vimeo.com");
+    assert_eq!(u3, "https://player.vimeo.com/video/27246366");
 }
 
 #[test]
@@ -698,6 +719,9 @@ async fn test_gate12_5_2_thumbnail_caching_and_ffmpeg_backfill() {
                     is_resumable: true,
                     chunk_count: 1,
                     thumbnail_url: None, // Missing thumbnail
+                    referer: None,
+                    user_agent: None,
+                    scheduled_at: None,
                     error_message: None,
                     created_at: chrono::Utc::now(),
                     updated_at: chrono::Utc::now(),

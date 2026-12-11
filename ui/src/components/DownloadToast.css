@@ -1,353 +1,432 @@
-/* TORI Download Toast — Exact reproduction of design/tori-final/tori-download-toast.html */
+/* Red Neon Dark Download Popup Window (matches DESIGN.md & tori-app-red.html) */
 
 html.toast-mode,
 html.toast-mode body,
 html.toast-mode #root {
-  background: transparent !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
-  width: 100% !important;
-  height: 100% !important;
-}
-
-.toast-host-container {
-  position: relative;
-  box-sizing: border-box;
-  padding: 12px !important;
-  display: flex;
-  flex-direction: column;
-  gap: 10px !important;
-  align-items: flex-end;
-  justify-content: flex-end;
-  background: transparent !important;
-  user-select: none;
+  background: var(--panel);
+  margin: 0;
+  padding: 0;
   width: 100%;
+  height: auto;
+  min-height: 39px;
+  overflow: hidden;
 }
 
-.toast {
-  position: relative !important;
-  top: auto !important;
-  bottom: auto !important;
-  left: auto !important;
-  right: auto !important;
-  transform: none !important;
-  padding: 0 !important;
-  margin: 0 !important;
-  width: 470px;
-  min-width: 360px;
-  max-width: 720px;
-  border-radius: 22px;
+.dl-popup-root {
+  width: 480px;
+  max-width: 100vw;
+  font: 13px var(--font);
+  color: var(--text);
   background: var(--panel);
-  box-shadow: 0 0 0 1px var(--bline), 0 6px 18px rgba(0, 0, 0, 0.28);
-  box-sizing: border-box;
-  pointer-events: auto !important;
-  overflow: visible !important;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-/* Resize Handles (West edge & NorthWest corner) */
-.toast-resize-handle {
-  position: absolute;
-  z-index: 100;
-  -webkit-app-region: no-drag !important;
-  pointer-events: auto !important;
-  background: transparent;
-  transition: background 0.15s ease;
-}
-
-.toast-resize-handle-w {
-  left: 2px;
-  top: 14px;
-  bottom: 14px;
-  width: 10px;
-  cursor: ew-resize;
-  border-radius: 4px;
-}
-
-.toast-resize-handle-w:hover {
-  background: color-mix(in srgb, var(--a3) 35%, transparent);
-}
-
-.toast-resize-handle-nw {
-  left: 2px;
-  top: 2px;
-  width: 14px;
-  height: 14px;
-  cursor: nwse-resize;
-  border-radius: 4px;
-}
-
-.toast-resize-handle-nw:hover {
-  background: color-mix(in srgb, var(--a3) 50%, transparent);
-}
-
-/* Context Menu for Size Presets */
-.toast-context-menu {
-  position: fixed;
-  z-index: 1000;
+.dl-popup-root .dl-pop {
+  width: 100%;
   background: var(--panel);
-  border-radius: 10px;
-  padding: 6px;
-  min-width: 155px;
-  box-shadow: 0 0 0 1px var(--bline), 0 8px 24px rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--pop-border);
+  box-shadow: 0 0 0 1px #000, 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 40px rgba(255, 45, 85, 0.16);
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  pointer-events: auto !important;
-  -webkit-app-region: no-drag !important;
-  user-select: none;
-  font-family: inherit;
+  overflow: hidden;
+  --rc: var(--red-1);
 }
 
-.toast-context-menu-title {
-  padding: 4px 8px;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--mut);
+.lite .dl-popup-root .dl-pop {
+  box-shadow: none !important;
 }
 
-.toast-context-menu-item {
-  all: unset;
+/* Titlebar */
+.dl-popup-root .dl-tbar {
+  height: 34px;
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 6px 8px;
-  font-size: 12px;
+  gap: 8px;
+  padding-left: 12px;
+  padding-right: 92px;
+  position: relative;
+  cursor: default;
+}
+
+.dl-popup-root .dl-sm {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.dl-popup-root .dl-tt {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl-popup-root .dl-wc {
+  position: absolute;
+  right: 0;
+  top: 0;
+  display: flex;
+}
+
+.dl-popup-root .dl-wcb {
+  all: unset;
+  box-sizing: border-box;
+  width: 46px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  cursor: default;
+}
+
+.dl-popup-root .dl-wcb:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.dl-popup-root .dl-wcb.dl-cl:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.dl-popup-root .dl-wcb svg {
+  width: 10px;
+  height: 10px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.1;
+}
+
+/* Minimized strip */
+.dl-popup-root .dl-mini {
+  display: none;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.dl-popup-root .dl-mini i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--rc);
+}
+
+.dl-popup-root .dl-mini i.unknown {
+  width: 100% !important;
+  opacity: 0.65;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--red-2),
+    var(--red-2) 8px,
+    var(--red-1) 8px,
+    var(--red-1) 16px
+  );
+}
+
+.dl-popup-root .dl-pop.m .dl-mini {
+  display: block;
+}
+
+.dl-popup-root .dl-pop.m .dl-pm,
+.dl-popup-root .dl-pop.m .dl-pf {
+  display: none;
+}
+
+/* Main popup body & tabs */
+.dl-popup-root .dl-pm {
+  padding: 12px 18px 0;
+}
+
+.dl-popup-root .dl-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.dl-popup-root .dl-tabs button {
+  all: unset;
+  box-sizing: border-box;
+  padding: 0 12px;
+  line-height: 24px;
   border-radius: 6px;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--muted);
   cursor: pointer;
-  color: var(--txt);
-  transition: background 0.1s ease;
 }
 
-.toast-context-menu-item:hover {
-  background: color-mix(in srgb, var(--a3) 18%, transparent);
+.dl-popup-root .dl-tabs button:hover {
+  color: var(--text);
 }
 
-.toast-context-menu-item.active {
-  color: var(--a3);
+.dl-popup-root .dl-tabs button.on {
+  background: linear-gradient(var(--red-1), var(--red-2));
+  color: #fff;
+}
+
+.dl-popup-root .dl-pane {
+  margin-top: 12px;
+  min-height: 252px;
+}
+
+.dl-popup-root .dl-pu {
+  color: var(--red-1);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+
+.dl-popup-root .dl-r {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  height: 28px;
+  align-items: center;
+}
+
+.dl-popup-root .dl-r span {
+  color: var(--muted);
+}
+
+.dl-popup-root .dl-r b {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl-popup-root .dl-r.dis {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.dl-popup-root .ok {
+  color: var(--green);
+}
+
+.dl-popup-root .er {
+  color: var(--pink);
+}
+
+.dl-popup-root .am {
+  color: var(--purple);
+}
+
+.dl-popup-root .ac2 {
+  color: var(--red-1);
+}
+
+.dl-popup-root .dl-err-banner {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-border);
+  color: var(--pink);
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl-popup-root .dl-pbw {
+  margin-top: 10px;
+  height: 14px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.dl-popup-root .dl-pbw i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 7px;
+  background: var(--rc);
+}
+
+.dl-popup-root .dl-pbw i.unknown {
+  width: 100% !important;
+  opacity: 0.65;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--red-2),
+    var(--red-2) 8px,
+    var(--red-1) 8px,
+    var(--red-1) 16px
+  );
+}
+
+.dl-popup-root .dl-sl {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 12px 0 5px;
+}
+
+.dl-popup-root .dl-sl b {
+  color: var(--text);
   font-weight: 600;
 }
 
-.toast-size-badge {
-  font-size: 10px;
-  color: var(--mut);
-  font-variant-numeric: tabular-nums;
-  margin-left: 8px;
+.dl-popup-root .dl-seg {
+  display: flex;
+  gap: 3px;
+  height: 9px;
 }
 
-.toast-context-menu-separator {
-  height: 1px;
-  background: var(--bline);
-  margin: 4px 0;
+.dl-popup-root .dl-sg {
+  flex: 1;
+  min-width: 2px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
 }
 
-.toast.open {
-  border-radius: 16px;
+.dl-popup-root .dl-sg i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--rc);
 }
 
-.toast .row {
+/* Tab 2 & Tab 3 rows & toggle switches */
+.dl-popup-root .dl-ck {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 12px 12px 14px;
-  box-sizing: border-box;
-  cursor: grab;
-  pointer-events: auto !important;
+  height: 40px;
+  border-bottom: 1px solid var(--line);
 }
 
-.toast .row:active {
-  cursor: grabbing;
-}
-
-.toast .row button,
-.toast .row .ib,
-.toast .row .cx {
-  cursor: pointer;
-  pointer-events: auto !important;
-  -webkit-app-region: no-drag !important;
-}
-
-.toast .rg {
-  position: relative;
-  width: 52px;
-  height: 52px;
-  flex: none;
-  cursor: default;
-  pointer-events: auto !important;
-  -webkit-app-region: no-drag !important;
-}
-
-.toast .rg svg.r {
-  width: 52px;
-  height: 52px;
-  transform: rotate(-90deg);
-  display: block;
-}
-
-.toast .rt {
-  fill: none;
-  stroke: var(--pline);
-  stroke-width: 4.5;
-}
-
-.toast .rp {
-  fill: none;
-  stroke: var(--rc);
-  stroke-width: 4.5;
-  stroke-linecap: round;
-}
-
-.toast .chip {
-  position: absolute;
-  left: 11px;
-  top: 11px;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.4);
-  cursor: default;
-  pointer-events: auto !important;
-  -webkit-app-region: no-drag !important;
-}
-
-.toast .chip.has-thumb {
-  background: transparent;
-  overflow: hidden;
-  box-shadow: none;
-}
-
-.toast-thumb-img {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  object-fit: cover;
-  display: block;
-}
-
-.toast .chip svg {
-  width: 17px;
-  height: 17px;
-  stroke: #fff;
-  fill: none;
-  stroke-width: 2.1;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  display: block;
-}
-
-.toast .bd {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--rc);
-  display: grid;
-  place-items: center;
-  box-shadow: 0 0 0 2px var(--panel);
-}
-
-.toast .bd svg {
-  width: 10px;
-  height: 10px;
-  stroke: #fff;
-  fill: none;
-  stroke-width: 3;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  display: block;
-}
-
-.toast .tx {
+.dl-popup-root .dl-ck > label:not(.swl) {
   flex: 1;
-  min-width: 0;
-  padding: 2px 0;
+  color: var(--text);
   cursor: pointer;
-  pointer-events: auto !important;
 }
 
-.toast .tx b {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--txt);
-}
-
-.toast .tx span {
-  display: block;
-  color: var(--mut);
-  font-size: 11.5px;
-  margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-
-.toast .eta {
-  text-align: right;
-  flex: none;
-  min-width: 58px;
-  max-width: 90px;
-  cursor: pointer;
-  pointer-events: auto !important;
-}
-
-.toast .eta b {
-  display: block;
-  font-size: 19px;
-  font-weight: 700;
-  line-height: 1;
-  color: var(--rc);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-
-.toast .eta span {
-  display: block;
-  color: var(--mut);
-  font-size: 10.5px;
-  margin-top: 3px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.toast .ib {
+.dl-popup-root .dl-fi {
   all: unset;
   box-sizing: border-box;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
+  height: 26px;
+  border-radius: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  width: 90px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-popup-root .dl-fi:focus {
+  border-color: var(--red-1);
+}
+
+.dl-popup-root .dl-note {
+  margin-top: 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Toggle Switch inside popup */
+.dl-popup-root .swl {
+  position: relative;
+  display: block;
+  width: 34px;
+  height: 20px;
   flex: none;
-  background: var(--pline);
+}
+
+.dl-popup-root .swl input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  z-index: 1;
   cursor: pointer;
-  color: var(--txt);
 }
 
-.toast .ib:hover {
-  background: color-mix(in srgb, var(--rc) 22%, transparent);
+.dl-popup-root .sw-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.18);
 }
 
-.toast .ib.pr {
-  background: linear-gradient(var(--a1), var(--a2));
-  color: #fff;
-  box-shadow: 0 2px 8px rgb(var(--ar) / 0.4);
+.dl-popup-root .sw-knob {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
 }
 
-.toast .ib svg {
+.dl-popup-root .swl input:checked + .sw-track {
+  background: linear-gradient(var(--red-1), var(--red-2));
+}
+
+.dl-popup-root .swl input:checked + .sw-track .sw-knob {
+  transform: translateX(14px);
+}
+
+/* Fixed 2-button Footer */
+.dl-popup-root .dl-pf {
+  display: grid;
+  grid-template-columns: 1fr 110px 110px;
+  gap: 10px;
+  align-items: center;
+  padding: 14px 18px 18px;
+}
+
+.dl-popup-root .dl-hint {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl-popup-root .dl-gh {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  margin-left: -10px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  justify-self: start;
+}
+
+.dl-popup-root .dl-gh:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.dl-popup-root .dl-gh svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -355,131 +434,40 @@ html.toast-mode #root {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-  display: block;
 }
 
-.toast .cx {
+.dl-popup-root .dl-bt {
   all: unset;
   box-sizing: border-box;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  flex: none;
-  color: var(--mut);
-  cursor: pointer;
-}
-
-.toast .cx:hover {
-  background: #c42b1c;
-  color: #fff;
-}
-
-.toast .cx svg {
-  width: 9px;
-  height: 9px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 1.5;
-  display: block;
-}
-
-.toast .dr {
-  display: none;
-  padding: 0 18px 16px;
-  margin-top: -2px;
-  pointer-events: auto !important;
-  -webkit-app-region: no-drag !important;
-}
-
-.toast.open .dr {
-  display: block;
-}
-
-.toast .ms {
+  width: 110px;
+  height: 32px;
+  border-radius: var(--radius-btn);
   display: flex;
-  gap: 3px;
-  height: 6px;
-  margin: 4px 0 10px;
-}
-
-.toast .ms i {
-  flex: 1;
-  border-radius: 3px;
-  background: var(--pline);
-  position: relative;
-  overflow: hidden;
-}
-
-.toast .ms b {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  background: var(--rc);
-}
-
-.toast .dr div.l {
-  display: grid;
-  grid-template-columns: 76px 1fr;
-  min-height: 24px;
-  align-items: center;
-  font-size: 12px;
-}
-
-.toast .dr .l span {
-  color: var(--mut);
-}
-
-.toast .dr .l b {
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--txt);
-}
-
-.toast-more {
-  background: var(--panel);
-  border-radius: 12px;
-  padding: 5px 14px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--mut);
-  box-shadow: 0 0 0 1px var(--bline), 0 4px 10px rgba(0, 0, 0, 0.15);
-  cursor: default;
-}
-
-.toast-drawer-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--bline);
-}
-
-.toast-action-cancel {
-  all: unset;
-  box-sizing: border-box;
-  display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 11.5px;
   font-weight: 500;
-  color: var(--mut);
-  background: color-mix(in srgb, var(--txt) 5%, transparent);
-  border: 1px solid var(--bline);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--line);
   cursor: pointer;
-  transition: all 0.15s ease;
 }
 
-.toast-action-cancel:hover {
-  background: color-mix(in srgb, #ff453a 15%, transparent);
-  border-color: #ff453a;
-  color: #ff453a;
+.dl-popup-root .dl-bt:hover {
+  background: rgba(255, 255, 255, 0.12);
 }
 
+.dl-popup-root .dl-bt:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
 
+.dl-popup-root .dl-bt.def {
+  background: linear-gradient(var(--red-1), var(--red-2));
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(255, 45, 85, 0.35);
+}
+
+.lite .dl-popup-root .dl-bt.def {
+  box-shadow: none !important;
+}

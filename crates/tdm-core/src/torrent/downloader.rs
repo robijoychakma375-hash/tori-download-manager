@@ -22,6 +22,20 @@ pub async fn download_torrent(
 ) -> Result<()> {
     // 1. Prepare AddTorrent source
     let url_str = job.url.trim();
+    let is_probing_init =
+        url_str.starts_with("magnet:") || job.total_bytes.is_none() || job.total_bytes == Some(0);
+    if is_probing_init {
+        let _ = db.update_job_state(&job.id, JobState::Probing, None);
+        event_bus.emit(DownloadEvent::Progress(DownloadProgress {
+            id: job.id.clone(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            speed_bps: 0,
+            eta_seconds: None,
+            state: JobState::Probing,
+            error_message: Some("Connecting to peers and retrieving metadata...".to_string()),
+        }));
+    }
     let add_torrent = if url_str.starts_with("magnet:") {
         AddTorrent::from_cli_argument(url_str)
             .map_err(|e| EngineError::InvalidUrl(format!("Invalid magnet URI: {}", e)))?
@@ -69,10 +83,15 @@ pub async fn download_torrent(
         ..Default::default()
     };
 
-    // 3. Add to librqbit session with cooperative cancellation
+    // 3. Add to librqbit session with cooperative cancellation and 60s metadata timeout
     let add_res = tokio::select! {
         _ = cancel_token.cancelled() => {
             return Err(EngineError::Cancelled);
+        }
+        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
+            return Err(EngineError::Other(
+                "Metadata resolution timed out. No active seeders or DHT peers responded for this magnet link.".into(),
+            ));
         }
         res = session.add_torrent(add_torrent, Some(add_opts)) => {
             res.map_err(|e| EngineError::Other(format!("Failed to add torrent to session: {}", e)))?
@@ -93,15 +112,19 @@ pub async fn download_torrent(
     // 4. Progress and monitoring loop
     let mut last_checkpoint = Instant::now();
     let mut last_bytes = 0u64;
+    let start_time = Instant::now();
+    let metadata_timeout = std::time::Duration::from_secs(60);
 
     loop {
         if cancel_token.is_cancelled() {
             let _ = session.pause(&handle).await;
+            let _ = session.delete(handle.id().into(), false).await;
             return Err(EngineError::Cancelled);
         }
 
         let stats = handle.stats();
         if let Some(err) = stats.error {
+            let _ = session.delete(handle.id().into(), false).await;
             return Err(EngineError::Other(format!("Torrent error: {}", err)));
         }
 
@@ -110,6 +133,23 @@ pub async fn download_torrent(
             Some(stats.total_bytes)
         } else {
             job.total_bytes
+        };
+
+        // Determine if we are still probing/fetching metadata
+        let is_probing = (total.is_none() || total == Some(0)) && downloaded == 0;
+
+        if is_probing && start_time.elapsed() >= metadata_timeout {
+            let _ = session.pause(&handle).await;
+            let _ = session.delete(handle.id().into(), false).await;
+            return Err(EngineError::Other(
+                "Metadata resolution timed out. No active seeders or DHT peers responded for this magnet link.".into(),
+            ));
+        }
+
+        let current_state = if is_probing {
+            JobState::Probing
+        } else {
+            JobState::Downloading
         };
 
         let elapsed = last_checkpoint.elapsed();
@@ -123,6 +163,7 @@ pub async fn download_torrent(
             last_bytes = downloaded;
 
             let _ = db.update_downloaded_bytes(&job.id, downloaded);
+            let _ = db.update_job_state(&job.id, current_state, None);
             event_bus.emit(DownloadEvent::Progress(DownloadProgress {
                 id: job.id.clone(),
                 downloaded_bytes: downloaded,
@@ -135,8 +176,12 @@ pub async fn download_torrent(
                         None
                     }
                 }),
-                state: JobState::Downloading,
-                error_message: None,
+                state: current_state,
+                error_message: if is_probing {
+                    Some("Connecting to peers and retrieving metadata...".to_string())
+                } else {
+                    None
+                },
             }));
         }
 
@@ -147,6 +192,7 @@ pub async fn download_torrent(
         tokio::select! {
             _ = cancel_token.cancelled() => {
                 let _ = session.pause(&handle).await;
+                let _ = session.delete(handle.id().into(), false).await;
                 return Err(EngineError::Cancelled);
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}

@@ -14,6 +14,7 @@ pub enum JobState {
     Completed,
     Failed,
     Cancelled,
+    Scheduled,
 }
 
 impl JobState {
@@ -29,6 +30,7 @@ impl JobState {
             JobState::Completed => "completed",
             JobState::Failed => "failed",
             JobState::Cancelled => "cancelled",
+            JobState::Scheduled => "scheduled",
         }
     }
 
@@ -66,6 +68,7 @@ impl std::str::FromStr for JobState {
             "completed" => Ok(JobState::Completed),
             "failed" => Ok(JobState::Failed),
             "cancelled" => Ok(JobState::Cancelled),
+            "scheduled" => Ok(JobState::Scheduled),
             _ => Err(()),
         }
     }
@@ -168,6 +171,12 @@ pub struct DownloadJob {
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub scheduled_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,4 +210,26 @@ pub struct DownloadProgress {
     pub eta_seconds: Option<u64>,
     pub state: JobState,
     pub error_message: Option<String>,
+}
+
+/// Live snapshot of connections, per-chunk ranges/progress, and active limits for the Progress Window.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadStatusDetails {
+    pub id: String,
+    pub active_connections: usize,
+    pub max_connections: usize,
+    pub chunks: Vec<ChunkRecord>,
+    pub global_speed_limit_bps: u64,
+    pub job_speed_limit_bps: u64,
+}
+
+/// Per-download completion preferences stored persistently per download ID.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DownloadCompletionOptions {
+    #[serde(default)]
+    pub close_on_complete: bool,
+    #[serde(default)]
+    pub notify_on_complete: bool,
+    #[serde(default)]
+    pub open_on_complete: bool,
 }

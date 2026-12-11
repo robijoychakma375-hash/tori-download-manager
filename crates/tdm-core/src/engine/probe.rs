@@ -10,6 +10,8 @@ use crate::error::{EngineError, Result};
 pub struct ProbeResult {
     pub resolved_url: String,
     pub filename: String,
+    pub has_filename_from_header: bool,
+    pub content_type: Option<String>,
     pub total_bytes: Option<u64>,
     pub supports_ranges: bool,
     pub etag: Option<String>,
@@ -18,17 +20,37 @@ pub struct ProbeResult {
 }
 
 pub async fn probe_url(client: &Client, raw_url: &str) -> Result<ProbeResult> {
+    probe_url_with_options(client, raw_url, None, None).await
+}
+
+pub async fn probe_url_with_referer(
+    client: &Client,
+    raw_url: &str,
+    referer: Option<&str>,
+) -> Result<ProbeResult> {
+    probe_url_with_options(client, raw_url, referer, None).await
+}
+
+pub async fn probe_url_with_options(
+    client: &Client,
+    raw_url: &str,
+    referer: Option<&str>,
+    user_agent: Option<&str>,
+) -> Result<ProbeResult> {
     let trimmed = raw_url.trim();
 
     // Magnet links
     if trimmed.starts_with("magnet:") {
         let parsed = crate::torrent::parse_magnet_uri(trimmed)?;
+        let has_header = parsed.display_name.is_some();
         let name = parsed
             .display_name
             .unwrap_or_else(|| format!("magnet_{}", &parsed.info_hash_hex[..8]));
         return Ok(ProbeResult {
             resolved_url: trimmed.to_string(),
             filename: name,
+            has_filename_from_header: has_header,
+            content_type: None,
             total_bytes: parsed.exact_length,
             supports_ranges: true,
             etag: None,
@@ -52,6 +74,8 @@ pub async fn probe_url(client: &Client, raw_url: &str) -> Result<ProbeResult> {
             return Ok(ProbeResult {
                 resolved_url: trimmed.to_string(),
                 filename: meta.name,
+                has_filename_from_header: true,
+                content_type: None,
                 total_bytes: Some(meta.total_bytes),
                 supports_ranges: true,
                 etag: None,
@@ -85,6 +109,8 @@ pub async fn probe_url(client: &Client, raw_url: &str) -> Result<ProbeResult> {
         return Ok(ProbeResult {
             resolved_url: trimmed.to_string(),
             filename: stream_name,
+            has_filename_from_header: false,
+            content_type: None,
             total_bytes: None,
             supports_ranges: false,
             etag: None,
@@ -114,12 +140,14 @@ pub async fn probe_url(client: &Client, raw_url: &str) -> Result<ProbeResult> {
         ));
     }
 
-    // Attempt 1: HEAD request
-    let head_response = client
+    // Attempt 1: HEAD request (bounded to 4s so slow/ignored HEAD does not delay handoff)
+    let mut head_req = client
         .head(raw_url)
         .header(ACCEPT_ENCODING, "identity")
-        .send()
-        .await;
+        .timeout(std::time::Duration::from_secs(4));
+    head_req = crate::engine::referer::apply_referer(head_req, referer, raw_url);
+    head_req = crate::engine::user_agent::apply_user_agent(head_req, user_agent);
+    let head_response = head_req.send().await;
 
     let mut can_use_head = false;
     let mut resolved_url = raw_url.to_string();
@@ -176,10 +204,14 @@ pub async fn probe_url(client: &Client, raw_url: &str) -> Result<ProbeResult> {
     // As mandated by RFC 9110 & TDM architecture: do not rely on Accept-Ranges alone.
     let mut range_attempts = 0;
     let range_probe = loop {
-        let req = client
-            .get(if can_use_head { &resolved_url } else { raw_url })
+        let probe_target_url = if can_use_head { &resolved_url } else { raw_url };
+        let mut req = client
+            .get(probe_target_url)
             .header(RANGE, "bytes=0-0")
-            .header(ACCEPT_ENCODING, "identity");
+            .header(ACCEPT_ENCODING, "identity")
+            .timeout(std::time::Duration::from_secs(12));
+        req = crate::engine::referer::apply_referer(req, referer, probe_target_url);
+        req = crate::engine::user_agent::apply_user_agent(req, user_agent);
 
         match req.send().await {
             Ok(resp)
@@ -229,13 +261,37 @@ pub async fn probe_url(client: &Client, raw_url: &str) -> Result<ProbeResult> {
             }
 
             if status == reqwest::StatusCode::PARTIAL_CONTENT {
-                // HTTP 206! Range is supported!
-                supports_ranges = true;
-
+                // Verify the server actually honored `Range: bytes=0-0` instead of returning
+                // the full body or a malformed Content-Range with HTTP 206.
                 if let Some(cr) = headers.get(CONTENT_RANGE).and_then(|v| v.to_str().ok()) {
-                    if let Some(parsed_total) = parse_content_range_total(cr) {
-                        total_bytes = Some(parsed_total);
+                    if let Some((start, end, parsed_total)) = parse_content_range_bounds(cr) {
+                        if let Some(t) = parsed_total {
+                            total_bytes = Some(t);
+                        } else if start == 0 && end > 0 {
+                            total_bytes = total_bytes.or_else(|| end.checked_add(1));
+                        }
+
+                        if start == 0 && end == 0 {
+                            supports_ranges = true;
+                        } else {
+                            tracing::warn!(
+                                "Probe received HTTP 206 for Range bytes=0-0 with unexpected Content-Range '{}'; disabling multi-chunk Range mode and falling back to single-stream",
+                                cr
+                            );
+                            supports_ranges = false;
+                        }
+                    } else {
+                        tracing::warn!(
+                            "Probe received HTTP 206 with malformed Content-Range '{}'; disabling multi-chunk Range mode",
+                            cr
+                        );
+                        supports_ranges = false;
                     }
+                } else {
+                    tracing::warn!(
+                        "Probe received HTTP 206 without Content-Range header; disabling multi-chunk Range mode"
+                    );
+                    supports_ranges = false;
                 }
             } else if status == reqwest::StatusCode::OK {
                 // Server returned 200 OK: ignored Range header, single stream only
@@ -287,6 +343,7 @@ pub async fn probe_url(client: &Client, raw_url: &str) -> Result<ProbeResult> {
         }
     }
 
+    let has_filename_from_header = filename_from_header.is_some();
     let filename = filename_from_header.unwrap_or_else(|| extract_filename_from_url(&resolved_url));
     let (final_total_bytes, final_supports_ranges) = if is_hls || is_dash {
         (None, true)
@@ -300,12 +357,25 @@ pub async fn probe_url(client: &Client, raw_url: &str) -> Result<ProbeResult> {
     Ok(ProbeResult {
         resolved_url,
         filename: sanitize_filename(&filename),
+        has_filename_from_header,
+        content_type: response_content_type
+            .as_deref()
+            .and_then(normalize_content_type),
         total_bytes: final_total_bytes,
         supports_ranges: final_supports_ranges,
         etag: final_etag,
         is_strong_etag,
         last_modified: final_last_modified,
     })
+}
+
+fn normalize_content_type(ct: &str) -> Option<String> {
+    let media_type = ct.split(';').next()?.trim().to_ascii_lowercase();
+    if media_type.is_empty() {
+        None
+    } else {
+        Some(media_type)
+    }
 }
 
 pub fn parse_content_range_total(content_range: &str) -> Option<u64> {
@@ -323,10 +393,11 @@ pub fn parse_content_range_total(content_range: &str) -> Option<u64> {
 pub fn parse_content_range_bounds(content_range: &str) -> Option<(u64, u64, Option<u64>)> {
     // "bytes 0-499/1234" -> (0, 499, Some(1234))
     let clean = content_range.trim();
-    if !clean.starts_with("bytes ") {
+    let prefix = clean.get(..6)?;
+    if !prefix.eq_ignore_ascii_case("bytes ") {
         return None;
     }
-    let after_bytes = &clean[6..];
+    let after_bytes = clean[6..].trim();
     let slash_parts: Vec<&str> = after_bytes.split('/').collect();
     if slash_parts.len() != 2 {
         return None;
@@ -337,46 +408,189 @@ pub fn parse_content_range_bounds(content_range: &str) -> Option<(u64, u64, Opti
     }
     let start = range_parts[0].trim().parse::<u64>().ok()?;
     let end = range_parts[1].trim().parse::<u64>().ok()?;
+    if start > end {
+        return None;
+    }
     let total = if slash_parts[1].trim() == "*" {
         None
     } else {
-        slash_parts[1].trim().parse::<u64>().ok()
+        let parsed = slash_parts[1].trim().parse::<u64>().ok()?;
+        if parsed == 0 || end >= parsed {
+            return None;
+        }
+        Some(parsed)
     };
     Some((start, end, total))
 }
 
-fn parse_content_disposition_filename(cd: &str) -> Option<String> {
-    // filename="example.mp4" or filename*=UTF-8''example.mp4
-    for part in cd.split(';') {
-        let part = part.trim();
-        if let Some(stripped) = part.strip_prefix("filename*=") {
-            let clean = stripped.trim_matches('"');
-            if let Some(idx) = clean.find("''") {
-                let name = &clean[idx + 2..];
-                if let Ok(decoded) = urlencoding_decode(name) {
-                    return Some(decoded);
-                }
-                return Some(name.to_string());
-            }
-        } else if let Some(stripped) = part.strip_prefix("filename=") {
-            let clean = stripped.trim_matches('"').trim_matches('\'');
-            return Some(clean.to_string());
+fn split_header_params(header: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+
+    for (idx, ch) in header.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch == ';' && !in_quotes {
+            parts.push(&header[start..idx]);
+            start = idx + 1;
         }
     }
-    None
+    parts.push(&header[start..]);
+    parts
 }
 
-fn urlencoding_decode(s: &str) -> std::result::Result<String, ()> {
-    url::form_urlencoded::parse(s.as_bytes())
-        .next()
-        .map(|(k, _)| k.to_string())
-        .ok_or(())
+fn unescape_quoted_header_value(val: &str) -> String {
+    let trimmed = val.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    // Only unescape quoted-pair characters (`\"` / `\\`) so raw Windows paths retain `\`.
+                    if next == '"' || next == '\\' {
+                        out.push(next);
+                    } else {
+                        out.push('\\');
+                        out.push(next);
+                    }
+                } else {
+                    out.push('\\');
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        return trimmed[1..trimmed.len() - 1].to_string();
+    }
+    trimmed.to_string()
+}
+
+/// Rejects NUL/control bytes, strips directory/drive prefixes, and drops `.` / `..` / empty names.
+pub fn extract_safe_header_filename_candidate(raw: &str) -> Option<String> {
+    if raw
+        .chars()
+        .any(|c| c == '\0' || (c as u32) < 32 || c == '\x7f')
+    {
+        return None;
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut basename = trimmed.rsplit(['/', '\\']).next()?.trim();
+    let bytes = basename.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        basename = basename[2..].rsplit(['/', '\\']).next()?.trim();
+    }
+
+    if basename.is_empty()
+        || basename == "."
+        || basename == ".."
+        || basename.chars().all(|c| c == '.' || c.is_whitespace())
+    {
+        return None;
+    }
+
+    Some(basename.to_string())
+}
+
+fn decode_rfc5987_ext_value(raw: &str) -> Option<String> {
+    let unquoted = raw.trim().trim_matches('"').trim();
+    if let Some(first_quote) = unquoted.find('\'') {
+        let charset = unquoted[..first_quote].trim();
+        let after_first = &unquoted[first_quote + 1..];
+        if let Some(second_quote) = after_first.find('\'') {
+            let value_part = &after_first[second_quote + 1..];
+            let decoded_bytes = percent_decode_bytes(value_part);
+            if charset.eq_ignore_ascii_case("iso-8859-1") || charset.eq_ignore_ascii_case("latin1")
+            {
+                return Some(decoded_bytes.into_iter().map(|b| b as char).collect());
+            }
+            return String::from_utf8(decoded_bytes).ok();
+        }
+    }
+    percent_decode_str(unquoted)
+}
+
+pub fn parse_content_disposition_filename(cd: &str) -> Option<String> {
+    let mut ext_candidate: Option<String> = None;
+    let mut basic_candidate: Option<String> = None;
+
+    for part in split_header_params(cd) {
+        let Some((raw_key, raw_val)) = part.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        let val = raw_val.trim();
+
+        if key == "filename*" {
+            if let Some(decoded) = decode_rfc5987_ext_value(val) {
+                if let Some(safe) = extract_safe_header_filename_candidate(&decoded) {
+                    ext_candidate = Some(safe);
+                }
+            }
+        } else if key == "filename" {
+            let unquoted = unescape_quoted_header_value(val);
+            if let Some(safe) = extract_safe_header_filename_candidate(&unquoted) {
+                if basic_candidate.is_none() {
+                    basic_candidate = Some(safe);
+                }
+            }
+        }
+    }
+
+    // RFC 6266: `filename*` takes precedence over `filename` regardless of parameter order.
+    ext_candidate.or(basic_candidate)
+}
+
+fn percent_decode_bytes(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h1), Some(h2)) = (h1, h2) {
+                out.push(((h1 << 4) | h2) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+pub fn percent_decode_str(s: &str) -> Option<String> {
+    String::from_utf8(percent_decode_bytes(s)).ok()
 }
 
 fn extract_filename_from_url(url_str: &str) -> String {
     if let Ok(parsed) = Url::parse(url_str) {
         if let Some(mut segments) = parsed.path_segments() {
             if let Some(last) = segments.rfind(|s| !s.is_empty()) {
+                if let Some(decoded) = percent_decode_str(last) {
+                    return decoded;
+                }
                 return last.to_string();
             }
         }
@@ -388,8 +602,19 @@ pub fn sanitize_filename(name: &str) -> String {
     let forbidden = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
     let mut clean: String = name
         .chars()
+        .filter(|&c| {
+            // Strip Unicode BiDi override/embedding/isolate controls that can spoof extensions
+            !matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        })
         .map(|c| {
-            if forbidden.contains(&c) || (c as u32) < 32 {
+            if forbidden.contains(&c) || (c as u32) < 32 || c == '\x7f' {
                 '_'
             } else {
                 c
@@ -403,15 +628,15 @@ pub fn sanitize_filename(name: &str) -> String {
         return "download.bin".to_string();
     }
 
-    // Windows reserved device names
+    // Windows reserved device names (check trimmed stem to catch e.g. "CON .txt")
     let reserved = [
         "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
         "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
 
     let stem = match clean.find('.') {
-        Some(idx) => &clean[..idx],
-        None => &clean[..],
+        Some(idx) => clean[..idx].trim(),
+        None => clean.trim(),
     };
 
     if reserved.iter().any(|&r| stem.eq_ignore_ascii_case(r)) {
@@ -419,7 +644,15 @@ pub fn sanitize_filename(name: &str) -> String {
     }
 
     if clean.len() > 255 {
-        clean.truncate(255);
+        let mut end = 255;
+        while !clean.is_char_boundary(end) {
+            end -= 1;
+        }
+        clean.truncate(end);
+        clean = clean.trim().trim_end_matches('.').trim().to_string();
+        if clean.is_empty() {
+            return "download.bin".to_string();
+        }
     }
 
     clean
@@ -440,6 +673,66 @@ mod tests {
         assert_eq!(sanitize_filename("trailing_dots..."), "trailing_dots");
         assert_eq!(sanitize_filename("   "), "download.bin");
         assert_eq!(sanitize_filename("nul"), "_nul");
+    }
+
+    #[test]
+    fn test_sanitize_filename_char_boundary_truncation() {
+        // Multi-byte Unicode characters (crab emoji: 4 bytes)
+        // With 1 byte prefix 'a' + 70 crabs (280 bytes) = 281 bytes.
+        // Byte 255 is within the 64th crab (bytes 253..257).
+        // Must truncate safely to byte 253 without panicking!
+        let input = format!("a{}", "🦀".repeat(70));
+        let sanitized = sanitize_filename(&input);
+        assert!(sanitized.len() <= 255);
+        assert_eq!(sanitized.len(), 253);
+        assert!(sanitized.starts_with('a'));
+
+        // Japanese characters (3 bytes each)
+        let jp_input = format!("b{}", "日本語".repeat(40));
+        let jp_sanitized = sanitize_filename(&jp_input);
+        assert!(jp_sanitized.len() <= 255);
+        assert!(jp_sanitized.starts_with('b'));
+    }
+
+    #[test]
+    fn test_sanitize_filename_security_path_traversal_and_nul() {
+        // Path traversal attempts
+        assert_eq!(sanitize_filename("../../etc/passwd"), ".._.._etc_passwd");
+        assert_eq!(
+            sanitize_filename("..\\..\\windows\\system32\\cmd.exe"),
+            ".._.._windows_system32_cmd.exe"
+        );
+        assert_eq!(sanitize_filename(".."), "download.bin");
+        assert_eq!(sanitize_filename("..."), "download.bin");
+
+        // NUL bytes and control characters
+        assert_eq!(sanitize_filename("evil\0file.exe"), "evil_file.exe");
+        assert_eq!(sanitize_filename("file\r\nname.txt"), "file__name.txt");
+
+        // Windows reserved devices with extensions
+        assert_eq!(sanitize_filename("aux.json"), "_aux.json");
+        assert_eq!(sanitize_filename("com1.txt"), "_com1.txt");
+        assert_eq!(sanitize_filename("lpt9.bin"), "_lpt9.bin");
+    }
+
+    #[test]
+    fn test_percent_decode_and_extract_filename() {
+        // Unicode percent decoding
+        let u1 = "https://example.com/unicode_%E6%97%A5%E6%9C%AC%E8%AA%9E_test.zip";
+        assert_eq!(extract_filename_from_url(u1), "unicode_日本語_test.zip");
+
+        // Preservation of '+' and '&' in URL paths
+        let u2 = "https://example.com/file+with+plus&and.bin";
+        assert_eq!(extract_filename_from_url(u2), "file+with+plus&and.bin");
+
+        // Invalid percent encoding fallback
+        assert!(percent_decode_str("test%FF%FEinvalid").is_none());
+
+        // Fallback for empty segment
+        assert_eq!(
+            extract_filename_from_url("https://example.com/"),
+            "download.bin"
+        );
     }
 
     #[tokio::test]

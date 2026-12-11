@@ -1,7 +1,106 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager, State};
-use tdm_core::{ChunkRecord, DownloadJob};
+use tdm_core::{ChunkRecord, DownloadCompletionOptions, DownloadJob, DownloadStatusDetails};
+
+static AUTO_OPENED_PROGRESS_IDS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static PROGRESS_WINDOW_CREATE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn mark_auto_opened_once(id: &str) -> bool {
+    let lock = AUTO_OPENED_PROGRESS_IDS.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut set = lock.lock().unwrap();
+    if set.contains(id) {
+        return false;
+    }
+    if set.len() > 2048 {
+        set.clear();
+    }
+    set.insert(id.to_string());
+    true
+}
+
+pub fn progress_window_label(id: &str) -> String {
+    let mut clean = String::with_capacity(id.len());
+    for ch in id.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            clean.push(ch);
+        } else {
+            clean.push('_');
+        }
+    }
+    format!("progress_{}", clean)
+}
+
+fn always_on_top_enabled(manager: &tdm_core::DownloadManager) -> bool {
+    if let Ok(Some(saved)) = manager.database().get_setting("app_settings") {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&saved) {
+            if let Some(aot) = val.get("alwaysOnTop").and_then(|v| v.as_bool()) {
+                return aot;
+            }
+        }
+    }
+    true
+}
+
+fn url_encode_query_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Static PowerShell WinRT toast script reading title/body strictly from child process
+/// environment variables via XML DOM text nodes — zero string interpolation, completely immune
+/// to ASCII and Unicode quote (U+2018/U+2019/U+201A/U+201B) command injection and XML breakout.
+#[cfg(windows)]
+const WINDOWS_TOAST_PS_SCRIPT: &str = r#"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; $xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text></text><text></text></binding></visual></toast>'); $nodes = $xml.GetElementsByTagName('text'); $nodes.Item(0).AppendChild($xml.CreateTextNode([string]$env:TORI_NOTIFY_TITLE)) | Out-Null; $nodes.Item(1).AppendChild($xml.CreateTextNode([string]$env:TORI_NOTIFY_BODY)) | Out-Null; $toast = New-Object Windows.UI.Notifications.ToastNotification $xml; [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('TORI Download Manager').Show($toast)"#;
+
+#[cfg(windows)]
+fn sanitize_notification_text(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '\0' && (c >= ' ' || c == '\t'))
+        .take(256)
+        .collect()
+}
+
+#[cfg(windows)]
+fn dispatch_windows_toast(title: &str, body: &str) {
+    let safe_title = sanitize_notification_text(title);
+    let safe_body = sanitize_notification_text(body);
+    std::thread::spawn(move || {
+        let _ = silent_command("powershell.exe")
+            .env("TORI_NOTIFY_TITLE", safe_title)
+            .env("TORI_NOTIFY_BODY", safe_body)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                WINDOWS_TOAST_PS_SCRIPT,
+            ])
+            .output();
+    });
+}
+
+pub fn send_desktop_notification(title: &str, body: &str) {
+    crate::lifecycle::log_event(
+        "NOTIFY",
+        "DOWNLOAD_COMPLETE",
+        &format!("title={}, body={}", title, body),
+    );
+
+    #[cfg(windows)]
+    dispatch_windows_toast(title, body);
+}
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -20,66 +119,176 @@ fn silent_explorer_command() -> Command {
 
 use crate::state::AppState;
 
+/// Validates a local filesystem path before passing it to Explorer or file readers.
+/// Rejects empty paths, control chars, `..` traversal, and UNC / Windows device paths.
+fn validate_local_shell_path(path: &str) -> Result<PathBuf, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("File path must not be empty".to_string());
+    }
+    tdm_core::DownloadManager::validate_destination_path(trimmed).map_err(|e| e.to_string())?;
+    Ok(PathBuf::from(trimmed))
+}
+
+/// Returns `true` only if `path` does not carry an executable or script extension that should
+/// never be auto-executed silently via `open_on_complete`.
+pub fn is_auto_open_safe_extension(path: &str) -> bool {
+    const DANGEROUS_EXTS: &[&str] = &[
+        "exe",
+        "msi",
+        "msp",
+        "bat",
+        "cmd",
+        "ps1",
+        "psm1",
+        "psd1",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "wsf",
+        "wsh",
+        "hta",
+        "scr",
+        "lnk",
+        "com",
+        "pif",
+        "reg",
+        "cpl",
+        "msc",
+        "jar",
+        "dll",
+        "inf",
+        "scf",
+        "url",
+        "appref-ms",
+        "msix",
+        "appx",
+    ];
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.trim().to_ascii_lowercase());
+    match ext {
+        Some(ref e) => !DANGEROUS_EXTS.contains(&e.as_str()),
+        None => true,
+    }
+}
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let d = domain.to_ascii_lowercase();
+    h == d || h.ends_with(&format!(".{}", d))
+}
+
 fn is_media_portal_url(url: &str) -> bool {
-    let u = url.trim().to_lowercase();
-    u.contains("youtube.com/watch")
-        || u.contains("youtu.be/")
-        || u.contains("youtube.com/shorts/")
-        || u.contains("facebook.com/reel/")
-        || u.contains("facebook.com/watch")
-        || (u.contains("facebook.com/") && (u.contains("/videos/") || u.contains("/reel/")))
-        || u.contains("fb.watch/")
-        || u.contains("instagram.com/reel/")
-        || u.contains("instagram.com/p/")
-        || u.contains("vimeo.com/")
-        || u.contains("tiktok.com/")
-        || u.contains("twitter.com/")
-        || u.contains("x.com/")
-        || u.contains("reddit.com/r/")
+    let Ok(parsed) = tdm_core::resolver::validate_http_url_syntax(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let path = parsed.path().to_ascii_lowercase();
+
+    (host_matches_domain(host, "youtube.com")
+        && (path.starts_with("/watch") || path.starts_with("/shorts/")))
+        || host_matches_domain(host, "youtu.be")
+        || (host_matches_domain(host, "facebook.com")
+            && (path.starts_with("/reel/")
+                || path.starts_with("/watch")
+                || path.contains("/videos/")
+                || path.contains("/reel/")))
+        || host_matches_domain(host, "fb.watch")
+        || (host_matches_domain(host, "instagram.com")
+            && (path.starts_with("/reel/") || path.starts_with("/p/")))
+        || host_matches_domain(host, "vimeo.com")
+        || host_matches_domain(host, "tiktok.com")
+        || host_matches_domain(host, "twitter.com")
+        || host_matches_domain(host, "x.com")
+        || (host_matches_domain(host, "reddit.com") && path.starts_with("/r/"))
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn create_download(
     url: String,
     destination: Option<String>,
     priority: Option<String>,
+    referer: Option<String>,
+    user_agent: Option<String>,
+    scheduled_at: Option<String>,
+    start_immediately: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<DownloadJob, String> {
-    let dest_dir = state
-        .manager
-        .resolve_destination_folder(&url, destination.as_deref());
+    if let Some(ref d) = destination {
+        tdm_core::DownloadManager::validate_destination_path(d).map_err(|e| e.to_string())?;
+    }
 
     let prio = match priority.as_deref() {
         Some(p) => p.parse::<tdm_core::Priority>().unwrap_or_default(),
         None => tdm_core::Priority::Normal,
     };
 
+    let clean_referer = referer
+        .as_deref()
+        .and_then(|r| tdm_core::sanitize_and_validate_referer(r, &url));
+
+    let clean_user_agent = user_agent
+        .as_deref()
+        .and_then(tdm_core::sanitize_and_validate_user_agent);
+
+    let parsed_sched = scheduled_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+
+    let start_now = start_immediately.unwrap_or(true);
     let job = if is_media_portal_url(&url) {
+        let dest_dir = state
+            .manager
+            .resolve_destination_folder("media_download.mp4", destination.as_deref());
         state
             .manager
-            .create_managed_media_download(
+            .create_managed_media_download_with_all_options_scheduled_and_start(
                 &url,
                 "best",
                 "media_download.mp4",
                 &dest_dir,
                 prio,
                 None,
+                clean_referer,
+                clean_user_agent,
+                parsed_sched,
+                start_now,
             )
             .await
             .map_err(|e| e.to_string())?
     } else {
         state
             .manager
-            .create_download_with_priority(&url, &dest_dir, prio)
+            .create_download_to_destination(
+                &url,
+                destination.as_deref(),
+                prio,
+                clean_referer,
+                clean_user_agent,
+                parsed_sched,
+            )
             .await
             .map_err(|e| e.to_string())?
     };
 
-    // Auto-start download upon creation
-    state
-        .manager
-        .start_download(&job.id)
-        .map_err(|e| e.to_string())?;
+    // Auto-start download upon creation unless scheduled or explicitly queued/paused
+    if job.state != tdm_core::JobState::Scheduled {
+        if start_now {
+            state
+                .manager
+                .start_download(&job.id)
+                .map_err(|e| e.to_string())?;
+        } else if job.state != tdm_core::JobState::Paused {
+            let _ = state.manager.pause_download(&job.id);
+        }
+    }
 
     Ok(job)
 }
@@ -141,23 +350,37 @@ pub async fn list_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadJo
 pub async fn delete_download(
     id: String,
     delete_files: bool,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     state
         .manager
         .delete_download(&id, delete_files)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+
+    let label = progress_window_label(&id);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+    let _ = app.emit("download-deleted", &id);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn delete_downloads(
     ids: Vec<String>,
     delete_files: bool,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
     let mut deleted = Vec::new();
     for id in ids {
         if state.manager.delete_download(&id, delete_files).is_ok() {
+            let label = progress_window_label(&id);
+            if let Some(win) = app.get_webview_window(&label) {
+                let _ = win.close();
+            }
+            let _ = app.emit("download-deleted", &id);
             deleted.push(id);
         }
     }
@@ -166,18 +389,19 @@ pub async fn delete_downloads(
 
 #[tauri::command]
 pub async fn open_folder(path: String) -> Result<(), String> {
-    let p = Path::new(&path);
+    let p = validate_local_shell_path(&path)?;
     if p.exists() {
         #[cfg(target_os = "windows")]
         {
             silent_explorer_command()
-                .args(["/select,", &path])
+                .arg("/select,")
+                .arg(&p)
                 .spawn()
                 .map_err(|e| e.to_string())?;
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let parent = p.parent().unwrap_or(p);
+            let parent = p.parent().unwrap_or(&p);
             Command::new("xdg-open")
                 .arg(parent)
                 .spawn()
@@ -197,14 +421,29 @@ pub async fn open_folder(path: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn get_default_download_dir(state: State<'_, AppState>) -> Result<String, String> {
-    if let Some(dir) = state.manager.default_download_dir() {
-        if !dir.trim().is_empty() {
-            return Ok(dir);
+pub fn resolve_default_download_dir_for_manager(
+    manager: &tdm_core::DownloadManager,
+) -> Result<String, String> {
+    let sys_dir = tdm_core::DownloadManager::try_get_system_download_dir().ok();
+    let is_isolated = crate::isolation::IsolationConfig::is_env_active();
+    if let Some(dir) = manager.default_download_dir() {
+        let trimmed = dir.trim();
+        if !tdm_core::DownloadManager::should_ignore_persisted_download_dir(
+            trimmed,
+            sys_dir.as_deref(),
+            is_isolated,
+        ) {
+            return Ok(trimmed.to_string());
         }
     }
-    Ok(get_default_download_path().to_string_lossy().to_string())
+    tdm_core::DownloadManager::try_get_system_download_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_default_download_dir(state: State<'_, AppState>) -> Result<String, String> {
+    resolve_default_download_dir_for_manager(&state.manager)
 }
 
 #[tauri::command]
@@ -217,19 +456,19 @@ pub async fn get_download_chunks(
 
 #[tauri::command]
 pub async fn open_file(path: String) -> Result<(), String> {
-    let p = Path::new(&path);
+    let p = validate_local_shell_path(&path)?;
     if p.exists() {
         #[cfg(target_os = "windows")]
         {
             silent_explorer_command()
-                .arg(&path)
+                .arg(&p)
                 .spawn()
                 .map_err(|e| e.to_string())?;
         }
         #[cfg(not(target_os = "windows"))]
         {
             Command::new("xdg-open")
-                .arg(&path)
+                .arg(&p)
                 .spawn()
                 .map_err(|e| e.to_string())?;
         }
@@ -241,16 +480,21 @@ pub async fn open_file(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn verify_checksum(path: String) -> Result<String, String> {
-    let p = Path::new(&path);
-    if !p.exists() {
-        return Err("File does not exist on disk".to_string());
-    }
-    use sha2::{Digest, Sha256};
-    let mut file = std::fs::File::open(p).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
-    let hash = hasher.finalize();
-    Ok(hex::encode(hash))
+    let p = validate_local_shell_path(&path)?;
+    tokio::task::spawn_blocking(move || {
+        let meta = std::fs::metadata(&p).map_err(|_| "File does not exist on disk".to_string())?;
+        if !meta.is_file() {
+            return Err("Path is not a regular file".to_string());
+        }
+        use sha2::{Digest, Sha256};
+        let mut file = std::fs::File::open(&p).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
+        let hash = hasher.finalize();
+        Ok(hex::encode(hash))
+    })
+    .await
+    .map_err(|e| format!("Checksum task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -285,13 +529,13 @@ pub fn get_active_downloads_count(state: State<'_, AppState>) -> usize {
 
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Only http and https URLs are supported".to_string());
-    }
+    let parsed = tdm_core::resolver::validate_http_url_syntax(&url)
+        .map_err(|_| "Only valid http and https URLs are supported".to_string())?;
+    let safe_url = parsed.to_string();
     #[cfg(target_os = "windows")]
     {
         silent_command("rundll32")
-            .args(["url.dll,FileProtocolHandler", &url])
+            .args(["url.dll,FileProtocolHandler", &safe_url])
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -299,7 +543,7 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         Command::new("xdg-open")
-            .arg(&url)
+            .arg(&safe_url)
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -354,14 +598,64 @@ pub async fn register_native_host() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn frontend_ready(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    crate::lifecycle::log_event("FRONTEND", "READY", "Frontend reported visual readiness");
+    state.manager.set_frontend_playlist_ready(true);
+    let has_pending_playlist = !state
+        .manager
+        .pending_playlist_requests_snapshot()
+        .is_empty();
+    if has_pending_playlist
+        || !state
+            .is_minimized_launch
+            .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        if has_pending_playlist {
+            state
+                .is_minimized_launch
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        crate::tray::show_main_window(&app);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn take_pending_playlist_requests(
+    state: State<'_, AppState>,
+) -> Result<Vec<tdm_core::PendingPlaylistRequest>, String> {
+    state.manager.set_frontend_playlist_ready(true);
+    Ok(state.manager.take_pending_playlist_requests())
+}
+
+#[tauri::command]
+pub async fn acknowledge_playlist_modal(
+    request_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    Ok(state.manager.acknowledge_playlist_modal(&request_id))
+}
+
+#[tauri::command]
 pub async fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
     crate::tray::show_main_window(&app);
     Ok(())
 }
 
 #[tauri::command]
+pub async fn hide_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    crate::tray::hide_main_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn window_minimize(window: tauri::Window) -> Result<(), String> {
-    window.minimize().map_err(|e| e.to_string())
+    let res = window.minimize().map_err(|e| e.to_string());
+    crate::lifecycle::trim_memory();
+    res
 }
 
 #[tauri::command]
@@ -386,12 +680,12 @@ pub async fn window_close(
     );
     if window.label() == "main" {
         if close_to_tray {
-            let res = window.hide().map_err(|e| e.to_string());
-            crate::lifecycle::trim_memory();
-            res
+            let app = window.app_handle().clone();
+            crate::tray::hide_main_window(&app);
+            Ok(())
         } else {
             let app = window.app_handle().clone();
-            app.exit(0);
+            crate::tray::perform_clean_exit(&app, &state.manager);
             Ok(())
         }
     } else {
@@ -436,8 +730,17 @@ pub fn apply_settings_to_manager(
         manager.set_dynamic_segmentation(dyn_seg);
     }
     if let Some(dir) = settings.get("dir").and_then(|v| v.as_str()) {
-        if !dir.trim().is_empty() {
-            manager.set_default_download_dir(Some(dir.to_string()));
+        let trimmed = dir.trim();
+        let sys_dir = tdm_core::DownloadManager::try_get_system_download_dir().ok();
+        let is_isolated = crate::isolation::IsolationConfig::is_env_active();
+        if !tdm_core::DownloadManager::should_ignore_persisted_download_dir(
+            trimmed,
+            sys_dir.as_deref(),
+            is_isolated,
+        ) {
+            manager.set_default_download_dir(Some(trimmed.to_string()));
+        } else {
+            manager.set_default_download_dir(None);
         }
     }
     if let Some(sort) = settings.get("sort").and_then(|v| v.as_bool()) {
@@ -485,6 +788,7 @@ pub fn apply_settings_to_manager(
 #[tauri::command]
 pub async fn update_engine_settings(
     settings: serde_json::Value,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     apply_settings_to_manager(&state.manager, &settings);
@@ -494,6 +798,23 @@ pub async fn update_engine_settings(
         .database()
         .set_setting("app_settings", &serialized)
         .map_err(|e| e.to_string())?;
+    let aot = settings
+        .get("alwaysOnTop")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("progress_") {
+            let _ = win.set_always_on_top(aot);
+        }
+    }
+    let _ = app.emit("settings-updated", &settings);
+    if let Some(close_to_tray) = settings.get("closeToTray").and_then(|v| v.as_bool()) {
+        crate::lifecycle::log_event(
+            "SETTINGS",
+            "CLOSE_TO_TRAY_UPDATED",
+            &format!("enabled={}", close_to_tray),
+        );
+    }
     Ok(())
 }
 
@@ -574,6 +895,10 @@ pub async fn regenerate_pairing_token(state: State<'_, AppState>) -> Result<Stri
         }
     }
 
+    if let Some(handle) = state.server_token_handle.read().await.as_ref() {
+        handle.update_token(token.clone()).await;
+    }
+
     Ok(token)
 }
 
@@ -591,15 +916,15 @@ pub async fn open_progress_window_internal(
     id: &str,
     force: bool,
 ) -> Result<(), String> {
-    if !force {
-        let db = manager.database();
-        if let Ok(Some(saved)) = db.get_setting("app_settings") {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&saved) {
-                if let Some(mode) = val.get("showDownloadPopup").and_then(|v| v.as_str()) {
-                    if mode == "never" {
-                        return Ok(());
-                    }
-                }
+    let create_lock = PROGRESS_WINDOW_CREATE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
+    let _guard = create_lock.lock().await;
+
+    let mut popup_mode = "always".to_string();
+
+    if let Ok(Some(saved)) = manager.database().get_setting("app_settings") {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&saved) {
+            if let Some(mode) = val.get("showDownloadPopup").and_then(|v| v.as_str()) {
+                popup_mode = mode.to_string();
             }
         }
     }
@@ -609,39 +934,94 @@ pub async fn open_progress_window_internal(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Job {} not found", id))?;
 
-    let label = "progress_toast";
-    if let Some(win) = app.get_webview_window(label) {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = app.emit("toast-add-download", id);
+    let is_minimized_launch = app
+        .try_state::<crate::AppState>()
+        .map(|s| {
+            s.is_minimized_launch
+                .load(std::sync::atomic::Ordering::SeqCst)
+        })
+        .unwrap_or(false);
+
+    if let Err(reason) = tdm_core::should_auto_open_progress_window(
+        job.state,
+        &popup_mode,
+        force,
+        is_minimized_launch,
+    ) {
+        crate::lifecycle::log_event(
+            "PROGRESS_WINDOW",
+            "SKIPPED",
+            &format!("id={}, state={:?}, reason={}", id, job.state, reason),
+        );
         return Ok(());
     }
 
-    let url = format!("index.html?window=toast&id={}", id);
-    let title = format!("TORI Download - {}", job.filename);
+    if !force && popup_mode == "on_start" && !mark_auto_opened_once(id) {
+        crate::lifecycle::log_event(
+            "PROGRESS_WINDOW",
+            "SKIPPED",
+            &format!("id={}, reason=already_auto_opened_on_start", id),
+        );
+        return Ok(());
+    }
 
-    let initial_width = manager
-        .database()
-        .get_setting("toast_preferred_width")
-        .ok()
-        .flatten()
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(494.0)
-        .clamp(384.0, 744.0);
+    let always_on_top = always_on_top_enabled(manager);
+    let label = progress_window_label(id);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.set_always_on_top(always_on_top);
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        if force {
+            let _ = app.emit_to(&label, "progress-restore-full", id);
+        }
+        crate::lifecycle::log_event(
+            "PROGRESS_WINDOW",
+            "REUSE",
+            &format!("label={}, id={}, force={}", label, id, force),
+        );
+        return Ok(());
+    }
+
+    let open_count = app
+        .webview_windows()
+        .keys()
+        .filter(|k| k.starts_with("progress_"))
+        .count();
+
+    let url = format!(
+        "index.html?window=toast&id={}",
+        url_encode_query_component(id)
+    );
+
+    let initial_pct = match job.total_bytes {
+        Some(tot) if tot > 0 => ((job.downloaded_bytes as f64 / tot as f64) * 100.0)
+            .floor()
+            .clamp(0.0, 100.0) as u32,
+        _ => 0,
+    };
+    let title = match job.state {
+        tdm_core::JobState::Completed => "Download complete".to_string(),
+        tdm_core::JobState::Failed => "Download failed".to_string(),
+        _ => format!("{}% {}", initial_pct, job.filename),
+    };
+
+    let initial_width = 480.0;
+    let initial_height = 415.0;
 
     let mut builder =
-        tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
+        tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App(url.into()))
             .title(title)
-            .inner_size(initial_width, 100.0)
-            .min_inner_size(384.0, 76.0)
-            .max_inner_size(744.0, 800.0)
-            .always_on_top(true)
+            .inner_size(initial_width, initial_height)
+            .min_inner_size(360.0, 34.0)
+            .max_inner_size(720.0, 760.0)
+            .always_on_top(always_on_top)
             .decorations(false)
-            .transparent(true)
-            .skip_taskbar(true)
-            .focused(false)
-            .resizable(true)
-            .shadow(false);
+            .transparent(false)
+            .skip_taskbar(false)
+            .focused(force)
+            .resizable(false)
+            .shadow(true);
 
     let (saved_x, saved_y) =
         if let Ok(Some(saved)) = manager.database().get_setting("toast_window_position") {
@@ -661,12 +1041,31 @@ pub async fn open_progress_window_internal(
             (None, None)
         };
 
-    let (x, y) = get_clamped_toast_position(app, saved_x, saved_y, initial_width, 100.0);
+    let cascade = (open_count.min(6) as f64) * 26.0;
+    let (base_x, base_y) = match (saved_x, saved_y) {
+        (Some(sx), Some(sy)) => (Some(sx + cascade), Some(sy + cascade)),
+        _ => (None, None),
+    };
+    let (mut x, mut y) =
+        get_clamped_toast_position(app, base_x, base_y, initial_width, initial_height);
+    if saved_x.is_none() && cascade > 0.0 {
+        x = (x - cascade).max(16.0);
+        y = (y - cascade).max(16.0);
+    }
     builder = builder.position(x, y);
 
     let _win = builder
         .build()
         .map_err(|e| format!("Failed to create progress window: {}", e))?;
+
+    crate::lifecycle::log_event(
+        "PROGRESS_WINDOW",
+        "OPEN",
+        &format!(
+            "label={}, id={}, filename={}, mode={}, force={}, always_on_top={}",
+            label, id, job.filename, popup_mode, force, always_on_top
+        ),
+    );
 
     Ok(())
 }
@@ -922,69 +1321,94 @@ pub async fn get_toast_size(state: State<'_, AppState>) -> Result<Option<f64>, S
 #[tauri::command]
 pub async fn open_progress_window(
     id: String,
+    force: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    open_progress_window_internal(&app, &state.manager, &id, true).await
+    open_progress_window_internal(&app, &state.manager, &id, force.unwrap_or(true)).await
 }
 
 #[tauri::command]
 pub async fn update_toast_bounds(
     width: f64,
     height: f64,
+    window: tauri::Window,
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
 ) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("progress_toast") {
-        let _ = win.set_size(tauri::LogicalSize::new(width, height));
+    let w = width.clamp(360.0, 720.0);
+    let h = height.clamp(34.0, 760.0);
+    let target = if window.label().starts_with("progress_") {
+        app.get_webview_window(window.label())
+    } else {
+        None
+    };
 
-        let (saved_x, saved_y) = if let Ok(Some(saved)) = state
-            .manager
-            .database()
-            .get_setting("toast_window_position")
-        {
-            if let Ok(pos) = serde_json::from_str::<ToastPosition>(&saved) {
-                if pos.is_manual
-                    && !(pos.x >= 239.0 && pos.x <= 241.0 && pos.y >= 179.0 && pos.y <= 181.0)
-                {
-                    (Some(pos.x), Some(pos.y))
-                } else {
-                    let _ = state
-                        .manager
-                        .database()
-                        .set_setting("toast_window_position", "");
-                    (None, None)
-                }
-            } else {
-                (None, None)
+    if let Some(win) = target {
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let cur_pos = win
+            .outer_position()
+            .ok()
+            .map(|p| (p.x as f64 / scale, p.y as f64 / scale));
+        if let Some((cx, cy)) = cur_pos {
+            let (nx, ny) = get_clamped_toast_position(&app, Some(cx), Some(cy), w, h);
+            if (nx - cx).abs() > 1.0 || (ny - cy).abs() > 1.0 {
+                let _ = win.set_position(tauri::LogicalPosition::new(nx, ny));
             }
-        } else {
-            (None, None)
-        };
-
-        let (x, y) = get_clamped_toast_position(&app, saved_x, saved_y, width, height);
-        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+        }
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn hide_toast_window(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("progress_toast") {
-        let _ = win.hide();
-        crate::lifecycle::trim_memory();
+pub async fn hide_toast_window(window: tauri::Window) -> Result<(), String> {
+    if window.label() != "main" {
+        let _ = window.close();
     }
     Ok(())
 }
 
-fn get_default_download_path() -> PathBuf {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let downloads = PathBuf::from(profile).join("Downloads");
-        if downloads.exists() {
-            return downloads;
-        }
-    }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+#[tauri::command]
+pub async fn get_download_status_details(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<DownloadStatusDetails, String> {
+    state
+        .manager
+        .get_download_status_details(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_download_speed_limit(
+    id: String,
+    limit_bps: u64,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .manager
+        .set_job_speed_limit(&id, limit_bps)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_download_completion_options(
+    id: String,
+    options: DownloadCompletionOptions,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .manager
+        .set_completion_options(&id, &options)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_download_completion_options(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<DownloadCompletionOptions, String> {
+    Ok(state.manager.get_completion_options(&id))
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1013,18 +1437,39 @@ pub async fn enqueue_playlist_items(
     format_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
+    if let Some(ref d) = destination {
+        tdm_core::DownloadManager::validate_destination_path(d).map_err(|e| e.to_string())?;
+    }
+    let validated_format =
+        tdm_core::resolver::validate_format_id(format_id.as_deref().unwrap_or("best"))
+            .map_err(|e| e.to_string())?;
+    let format = validated_format.as_str();
+    let ext = tdm_core::playlist_format_ext(Some(format));
+    let sample_name = format!("playlist.{}", ext);
     let dest_path = state
         .manager
-        .resolve_destination_folder("playlist.mp4", destination.as_deref());
-
-    let format = format_id.as_deref().unwrap_or("best");
+        .resolve_destination_folder(&sample_name, destination.as_deref());
     let mut created_ids = Vec::new();
+
+    let existing_jobs = state.manager.list_downloads().unwrap_or_default();
 
     for item in items {
         if item.url.trim().is_empty() {
             continue;
         }
-        let clean_filename = format!("{}.mp4", tdm_core::sanitize_filename(&item.title));
+
+        // Deduplication: prevent creating duplicate jobs for identical URL and format
+        if let Some(existing) = existing_jobs.iter().find(|j| {
+            j.url == item.url
+                && j.resolved_url.as_deref() == Some(format)
+                && j.state != tdm_core::JobState::Failed
+                && j.state != tdm_core::JobState::Cancelled
+        }) {
+            created_ids.push(existing.id.clone());
+            continue;
+        }
+
+        let clean_filename = format!("{}.{}", tdm_core::sanitize_filename(&item.title), ext);
         match state
             .manager
             .create_managed_media_download(
@@ -1064,15 +1509,20 @@ pub struct CreateMediaDownloadArgs {
     pub thumbnail_url: Option<String>,
     pub start_immediately: Option<bool>,
     pub direct_stream_url: Option<String>,
+    #[serde(default)]
+    pub scheduled_at: Option<String>,
 }
 
 #[tauri::command]
-pub async fn resolve_media(url: String) -> Result<tdm_core::MediaMetadata, String> {
+pub async fn resolve_media(
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::MediaMetadata, String> {
     let raw_url = url.trim();
     if raw_url.is_empty() {
         return Err("Missing media URL to resolve".to_string());
     }
-    let resolver = tdm_core::MediaResolver::new();
+    let resolver = tdm_core::MediaResolver::new().with_database(state.manager.database().clone());
     resolver.resolve(raw_url).await.map_err(|e| e.to_string())
 }
 
@@ -1080,20 +1530,18 @@ pub async fn resolve_media(url: String) -> Result<tdm_core::MediaMetadata, Strin
 pub async fn create_media_download(
     args: CreateMediaDownloadArgs,
     state: State<'_, AppState>,
-    app: tauri::AppHandle,
 ) -> Result<DownloadJob, String> {
     let raw_url = args.url.trim();
     if raw_url.is_empty() {
         return Err("Missing media URL".to_string());
     }
 
-    let format_id = args.format_id.unwrap_or_else(|| "best".to_string());
+    let format_id =
+        tdm_core::resolver::validate_format_id(args.format_id.as_deref().unwrap_or("best"))
+            .map_err(|e| e.to_string())?;
 
     if let Some(ref d) = args.destination {
-        let clean = d.trim();
-        if clean.contains("..") {
-            return Err("Invalid destination path: directory traversal rejected.".to_string());
-        }
+        tdm_core::DownloadManager::validate_destination_path(d).map_err(|e| e.to_string())?;
     }
 
     let initial_filename = args
@@ -1124,28 +1572,661 @@ pub async fn create_media_download(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(raw_url);
 
+    let parsed_sched = args
+        .scheduled_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+
+    let start_now = args.start_immediately.unwrap_or(true);
     let job = state
         .manager
-        .create_managed_media_download(
+        .create_managed_media_download_with_all_options_scheduled_and_start(
             target_media_url,
             &format_id,
             &filename_with_ext,
             &dest_path,
             prio,
             args.thumbnail_url,
+            None,
+            None,
+            parsed_sched,
+            start_now,
         )
         .await
         .map_err(|e| e.to_string())?;
 
-    let start_now = args.start_immediately.unwrap_or(true);
-    if start_now {
+    if job.state != tdm_core::JobState::Scheduled && start_now {
         state
             .manager
             .start_download(&job.id)
             .map_err(|e| e.to_string())?;
-
-        let _ = open_progress_window_internal(&app, &state.manager, &job.id, false).await;
     }
 
     Ok(job)
+}
+
+#[tauri::command]
+pub async fn reschedule_download(
+    id: String,
+    scheduled_at: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let parsed_sched = match scheduled_at {
+        Some(ref s) if !s.trim().is_empty() => {
+            match chrono::DateTime::parse_from_rfc3339(s.trim()) {
+                Ok(dt) => Some(dt.with_timezone(&chrono::Utc)),
+                Err(e) => return Err(format!("Invalid scheduled_at RFC 3339 format: {}", e)),
+            }
+        }
+        _ => None,
+    };
+
+    state
+        .manager
+        .reschedule_download(&id, parsed_sched)
+        .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Independent External Tools Auto-Update Manager Commands (Gate 32)
+// ============================================================================
+
+pub fn send_tool_update_notification(title: &str, body: &str) {
+    crate::lifecycle::log_event(
+        "NOTIFY",
+        "EXTERNAL_TOOL_UPDATE",
+        &format!("title={}, body={}", title, body),
+    );
+
+    #[cfg(windows)]
+    dispatch_windows_toast(title, body);
+}
+
+#[tauri::command]
+pub async fn get_external_tools_status(
+    state: State<'_, AppState>,
+) -> Result<tdm_core::tools::ExternalToolsSnapshot, String> {
+    let tm = state.tools_manager.clone();
+    tokio::task::spawn_blocking(move || tm.get_status_snapshot())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_external_tools_updates(
+    state: State<'_, AppState>,
+) -> Result<tdm_core::tools::ExternalToolsSnapshot, String> {
+    state
+        .tools_manager
+        .check_for_updates(true)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_external_tool(
+    tool_id: String,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::tools::ExternalToolsSnapshot, String> {
+    // Strictly validate against allowlist (yt-dlp, ffmpeg, ffprobe); frontend can never supply URLs or paths
+    let parsed_id = tool_id.parse::<tdm_core::tools::ToolId>()?;
+    state
+        .tools_manager
+        .update_tool(parsed_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_all_external_tools(
+    state: State<'_, AppState>,
+) -> Result<tdm_core::tools::ExternalToolsSnapshot, String> {
+    state
+        .tools_manager
+        .update_all_tools()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_external_tool_update_history(
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<tdm_core::tools::ExternalToolHistoryEntry>, String> {
+    state
+        .tools_manager
+        .get_update_history(limit.unwrap_or(100))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn rollback_external_tool(
+    tool_id: String,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::tools::ExternalToolsSnapshot, String> {
+    let parsed_id = tool_id.parse::<tdm_core::tools::ToolId>()?;
+    state
+        .tools_manager
+        .rollback_tool(parsed_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn open_external_tool_location(
+    tool_id: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let parsed_id = tool_id.parse::<tdm_core::tools::ToolId>()?;
+    let loc = state
+        .tools_manager
+        .get_tool_location(parsed_id)
+        .ok_or_else(|| {
+            format!(
+                "Executable location for {} was not found",
+                parsed_id.display_name()
+            )
+        })?;
+    let path_str = loc.to_string_lossy().to_string();
+    open_folder(path_str.clone()).await?;
+    Ok(path_str)
+}
+
+#[tauri::command]
+pub async fn get_external_tool_update_settings(
+    state: State<'_, AppState>,
+) -> Result<tdm_core::tools::ExternalToolsSettings, String> {
+    Ok(state.tools_manager.get_settings())
+}
+
+#[tauri::command]
+pub async fn save_external_tool_update_settings(
+    settings: tdm_core::tools::ExternalToolsSettings,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::tools::ExternalToolsSettings, String> {
+    state
+        .tools_manager
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Download System V2 — Additive Media Discovery Commands (Gate 38.2)
+// ============================================================================
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct StartDiscoveryV2Request {
+    pub url: String,
+    #[serde(default)]
+    pub force_refresh: bool,
+    #[serde(default)]
+    pub session_key: Option<String>,
+    #[serde(default)]
+    pub playlist_mode: Option<tdm_core::v2::PlaylistSelectionMode>,
+    #[serde(default)]
+    pub max_playlist_items: Option<usize>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Pure local (<1 ms) URL validation and YouTube/media input classification (Gate 38.2 Phase 1).
+/// Preserves all legacy commands untouched.
+#[tauri::command]
+pub async fn classify_download_input_v2(
+    url: String,
+) -> Result<tdm_core::v2::ValidatedDownloadInput, String> {
+    let policy = tdm_core::v2::UrlSecurityPolicy::from_env();
+    tdm_core::v2::DownloadInputController::validate_and_classify(&url, policy)
+        .map_err(|e| e.to_string())
+}
+
+/// Bounded, cancellable, cache-v3-aware media discovery entrypoint (Gate 38.2 Phase 12).
+/// Never creates a persistent download task.
+#[tauri::command]
+pub async fn start_discovery_v2(
+    request: StartDiscoveryV2Request,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::DiscoveryResult, String> {
+    let mut opts = tdm_core::v2::DiscoveryOptions {
+        force_refresh: request.force_refresh,
+        session_key: request.session_key,
+        policy: tdm_core::v2::UrlSecurityPolicy::from_env(),
+        ..Default::default()
+    };
+    if let Some(mode) = request.playlist_mode {
+        opts.playlist_mode = mode;
+    }
+    if let Some(limit) = request.max_playlist_items {
+        opts.max_playlist_items = limit;
+    }
+    if let Some(ms) = request.timeout_ms {
+        opts.timeout = std::time::Duration::from_millis(ms.clamp(1_000, 120_000));
+    }
+    Ok(state.discovery.discover(&request.url, opts).await)
+}
+
+/// Cancels a single active V2 discovery request by ID without affecting active downloads.
+#[tauri::command]
+pub async fn cancel_discovery_v2(
+    request_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    Ok(state.discovery.cancel_request(&request_id))
+}
+
+// ============================================================================
+// Download System V2 — Additive Format & Output Decision Commands (Gate 38.3)
+// ============================================================================
+
+/// Probes verified FFmpeg/FFprobe/yt-dlp capabilities via the trusted `ExternalToolsManager`
+/// coordinator (never executes untrusted binaries, never auto-downloads tools).
+#[tauri::command]
+pub async fn probe_tool_capabilities_v2(
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::ToolCapabilitiesSnapshot, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    Ok(
+        tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+            &coordinator,
+            &cancel,
+        )
+        .await,
+    )
+}
+
+/// Builds a normalized, capability-aware `NormalizedFormatCatalog` from a V2 `DiscoveryResult`.
+#[tauri::command]
+pub async fn build_format_catalog_v2(
+    discovery: tdm_core::v2::DiscoveryResult,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::NormalizedFormatCatalog, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+        &coordinator,
+        &cancel,
+    )
+    .await;
+    tdm_core::v2::NormalizedFormatCatalog::from_discovery_result(&discovery, &tools)
+        .map_err(|e| e.to_string())
+}
+
+/// Evaluates deterministic format selection, stream pairing, container compatibility, and
+/// immutable `TaskPlan` construction without mutating production state or starting transfers.
+#[tauri::command]
+pub async fn plan_format_selection_v2(
+    catalog: tdm_core::v2::NormalizedFormatCatalog,
+    request: tdm_core::v2::FormatSelectionRequest,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::FormatSelectionResult, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+        &coordinator,
+        &cancel,
+    )
+    .await;
+    tdm_core::v2::DownloadTaskPlanner::plan(&catalog, &request, &tools).map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Download System V2 — Additive Runtime Capability & UI Commands (Gate 38.4)
+// ============================================================================
+
+/// Authoritatively evaluates whether a validated V2 selection plan can be executed by the
+/// current runtime (Gate 38.4 Phase 14). The frontend never guesses or overrides this verdict.
+#[tauri::command]
+pub async fn evaluate_execution_capability_v2(
+    plan: tdm_core::v2::ValidatedSelectionPlan,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::RuntimeExecutionAssessment, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+        &coordinator,
+        &cancel,
+    )
+    .await;
+    Ok(tdm_core::v2::DownloadTaskPlanner::assess_runtime_execution_capability(&plan, &tools))
+}
+
+/// Atomically runs format planning and runtime execution capability assessment in one IPC call.
+#[tauri::command]
+pub async fn plan_and_assess_v2(
+    catalog: tdm_core::v2::NormalizedFormatCatalog,
+    request: tdm_core::v2::FormatSelectionRequest,
+    state: State<'_, AppState>,
+) -> Result<tdm_core::v2::FormatPlanWithCapability, String> {
+    let coordinator = state.tools_manager.coordinator();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::probe_from_trusted_coordinator(
+        &coordinator,
+        &cancel,
+    )
+    .await;
+    tdm_core::v2::DownloadTaskPlanner::plan_with_capability(&catalog, &request, &tools)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SubmitDirectDownloadV2Request {
+    pub url: String,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub max_connections: Option<u8>,
+    #[serde(default)]
+    pub start_immediately: bool,
+    #[serde(default)]
+    pub scheduled_at: Option<String>,
+}
+
+/// Strictly validated Direct HTTP submission command for Add New Download V2 (Gate 38.4 Phase 12 & 14).
+/// Rejects non-direct media/playlist/Mix/unsafe URLs rather than silently routing them to the
+/// legacy best-fallback media downloader.
+#[tauri::command]
+pub async fn submit_direct_download_v2(
+    request: SubmitDirectDownloadV2Request,
+    state: State<'_, AppState>,
+) -> Result<DownloadJob, String> {
+    let policy = tdm_core::v2::UrlSecurityPolicy::from_env();
+    let validated =
+        tdm_core::v2::DownloadInputController::validate_and_classify(&request.url, policy)
+            .map_err(|e| e.to_string())?;
+
+    if validated.preliminary_kind != tdm_core::v2::SourceKind::DirectHttp
+        || is_media_portal_url(&validated.canonical_url)
+    {
+        return Err(
+            "Direct HTTP submission accepts only validated direct file URLs; V2 media execution requires Gates 38.5–38.6."
+                .to_string(),
+        );
+    }
+
+    if let Some(ref d) = request.destination {
+        tdm_core::DownloadManager::validate_destination_path(d).map_err(|e| e.to_string())?;
+    }
+
+    let clean_filename = match request
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => {
+            tdm_core::v2::validate_safe_output_filename(name).map_err(|e| e.to_string())?;
+            Some(name.to_string())
+        }
+        None => None,
+    };
+
+    let prio = match request.priority.as_deref() {
+        Some("high") => tdm_core::Priority::High,
+        Some("low") => tdm_core::Priority::Low,
+        _ => tdm_core::Priority::Normal,
+    };
+
+    let parsed_sched = match request
+        .scheduled_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let dt = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| "Invalid scheduled_at timestamp (expected RFC 3339)".to_string())?
+                .with_timezone(&chrono::Utc);
+            if dt <= chrono::Utc::now() {
+                return Err("Scheduled time must be in the future.".to_string());
+            }
+            Some(dt)
+        }
+        None => None,
+    };
+
+    let job = state
+        .manager
+        .create_download_v2_direct(
+            &validated.canonical_url,
+            request.destination.as_deref(),
+            clean_filename.as_deref(),
+            prio,
+            request.max_connections,
+            parsed_sched,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if job.state != tdm_core::JobState::Scheduled {
+        if request.start_immediately {
+            state
+                .manager
+                .start_download(&job.id)
+                .map_err(|e| e.to_string())?;
+        } else if job.state != tdm_core::JobState::Paused {
+            let _ = state.manager.pause_download(&job.id);
+        }
+    }
+
+    Ok(job)
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SubmitPlannedDownloadV2Request {
+    pub plan: tdm_core::v2::TaskPlan,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub max_connections: Option<usize>,
+    #[serde(default)]
+    pub start_immediately: bool,
+    #[serde(default)]
+    pub scheduled_at: Option<String>,
+    #[serde(default)]
+    pub video_stream_url: Option<String>,
+    #[serde(default)]
+    pub audio_stream_url: Option<String>,
+}
+
+/// Secure, authoritative V2 planned media submission command (Gate 38.6A).
+/// Re-validates canonical URL, destination safety, filename confinement, and runtime capabilities
+/// on the Rust backend without trusting frontend validation flags.
+#[tauri::command]
+pub async fn submit_planned_download_v2(
+    mut request: SubmitPlannedDownloadV2Request,
+    state: State<'_, AppState>,
+) -> Result<DownloadJob, String> {
+    let policy = tdm_core::v2::UrlSecurityPolicy::from_env();
+
+    // 1. Authoritative URL validation
+    let _validated = tdm_core::v2::DownloadInputController::validate_and_classify(
+        &request.plan.source().canonical_url,
+        policy,
+    )
+    .map_err(|e| e.to_string())?;
+
+    // 2. Validate destination path if provided
+    if let Some(ref d) = request.destination {
+        tdm_core::DownloadManager::validate_destination_path(d).map_err(|e| e.to_string())?;
+    }
+
+    // 3. Validate safe output filename if provided
+    let clean_filename = match request
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => {
+            tdm_core::v2::validate_safe_output_filename(name).map_err(|e| e.to_string())?;
+            Some(name.to_string())
+        }
+        None => None,
+    };
+
+    // 4. Server-side validation of runtime capability:
+    // Verify required external tools are available and trusted
+    let tools = tdm_core::v2::ToolCapabilitiesSnapshot::verified_bundled_defaults();
+    let missing_tools: Vec<tdm_core::v2::ExternalToolRequirement> = request
+        .plan
+        .required_tools()
+        .iter()
+        .copied()
+        .filter(|req| !tools.is_tool_trusted_and_available(*req))
+        .collect();
+    if !missing_tools.is_empty() {
+        let names: Vec<&str> = missing_tools
+            .iter()
+            .map(|t| match t {
+                tdm_core::v2::ExternalToolRequirement::YtDlp => "yt-dlp",
+                tdm_core::v2::ExternalToolRequirement::Ffmpeg => "FFmpeg",
+                tdm_core::v2::ExternalToolRequirement::Ffprobe => "FFprobe",
+            })
+            .collect();
+        return Err(format!(
+            "Planned download requires tools that are not trusted/available: {}",
+            names.join(", ")
+        ));
+    }
+
+    // 5. Priority and scheduling
+    let prio = match request.priority.as_deref() {
+        Some("high") => tdm_core::Priority::High,
+        Some("low") => tdm_core::Priority::Low,
+        _ => tdm_core::Priority::Normal,
+    };
+
+    let parsed_sched = match request
+        .scheduled_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let dt = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| "Invalid scheduled_at timestamp (expected RFC 3339)".to_string())?
+                .with_timezone(&chrono::Utc);
+            if dt <= chrono::Utc::now() {
+                return Err("Scheduled time must be in the future.".to_string());
+            }
+            Some(dt)
+        }
+        None => None,
+    };
+
+    // 6. Bind explicit stream URLs into format_selection if supplied
+    if request.video_stream_url.is_some() || request.audio_stream_url.is_some() {
+        let mut draft = tdm_core::v2::TaskPlanDraft::from(request.plan.clone());
+        if let Some(v_url) = request.video_stream_url {
+            draft.format_selection.video_stream_url = Some(v_url);
+        }
+        if let Some(a_url) = request.audio_stream_url {
+            draft.format_selection.audio_stream_url = Some(a_url);
+        }
+        if let Ok(updated_plan) = tdm_core::v2::TaskPlan::try_new(draft) {
+            request.plan = updated_plan;
+        }
+    }
+
+    let max_conns_u8 = request.max_connections.map(|c| (c as u8).clamp(1, 32));
+
+    let job = state
+        .manager
+        .create_download_v2_planned(
+            request.plan,
+            request.destination.as_deref(),
+            clean_filename.as_deref(),
+            prio,
+            max_conns_u8,
+            parsed_sched,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if job.state != tdm_core::JobState::Scheduled {
+        if request.start_immediately {
+            state
+                .manager
+                .start_download(&job.id)
+                .map_err(|e| e.to_string())?;
+        } else if job.state != tdm_core::JobState::Paused {
+            let _ = state.manager.pause_download(&job.id);
+        }
+    }
+
+    Ok(job)
+}
+
+/// Fetches a remote preview thumbnail safely through TORI's SSRF-hardened, credential-free,
+/// memory-bounded HTTP client and verifies image magic bytes (JPEG/PNG/WEBP/GIF only — rejects
+/// SVG/HTML/JS and private/loopback endpoints), returning a safe `data:image/...;base64,...` URI.
+#[tauri::command]
+pub async fn fetch_safe_thumbnail_v2(url: String) -> Result<Option<String>, String> {
+    let policy = tdm_core::v2::UrlSecurityPolicy::from_env();
+    let validated = match tdm_core::v2::validate_url_with_policy(&url, policy).await {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let client = match tdm_core::v2::build_secure_http_client(policy) {
+        Ok(c) => c,
+        Err(_) => return Ok(None),
+    };
+    let resp = match client.get(validated.url.as_str()).send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => return Ok(None),
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let body = match tdm_core::v2::read_bounded_response(
+        resp,
+        tdm_core::v2::ResponseCategory::Custom(2 * 1024 * 1024),
+        &cancel,
+        std::time::Duration::from_secs(6),
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(_) => return Ok(None),
+    };
+    let bytes = &body.bytes;
+    if bytes.len() < 16 {
+        return Ok(None);
+    }
+    let mime = if bytes.starts_with(b"\xFF\xD8\xFF") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1A\n") {
+        "image/png"
+    } else if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else {
+        // Reject SVG, HTML, scripts, or unrecognized payloads.
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "data:{};base64,{}",
+        mime,
+        tdm_core::engine::thumbnail::base64_encode(bytes)
+    )))
+}
+
+#[tauri::command]
+pub async fn get_tasks_snapshot_v2(
+    state: State<'_, AppState>,
+) -> Result<Vec<tdm_core::v2::TaskSnapshotV2>, String> {
+    state
+        .manager
+        .get_tasks_snapshot_v2()
+        .map_err(|e| e.to_string())
 }

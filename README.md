@@ -1,140 +1,189 @@
 # TORI Download Manager (TDM)
 
 <p align="center">
-  <img src="design/tori-final/tori-logo.svg" alt="TORI Logo" width="128" height="128">
+  <img src="ui/src/assets/tori-logo-256.webp" alt="TORI Download Manager Logo" width="128" height="128">
 </p>
 
 <p align="center">
-  <strong>A high-speed, modern Windows desktop download manager and browser companion built with Rust, Tokio, and Tauri v2.</strong>
+  <strong>A fast, resilient open-source Windows download manager and browser companion built with Rust, Tokio, and Tauri v2.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/robijoychakma375-hash/tori-download-manager/releases"><img src="https://img.shields.io/github/v/release/robijoychakma375-hash/tori-download-manager?style=flat-square&color=6366f1" alt="Latest Release"></a>
+  <a href="https://github.com/robijoychakma375-hash/tori-download-manager/releases/tag/v2.0.0"><img src="https://img.shields.io/github/v/release/robijoychakma375-hash/tori-download-manager?style=flat-square&color=ff3b5c" alt="Latest Release V2.0.0"></a>
+  <a href="https://toridownload.xyz/"><img src="https://img.shields.io/badge/Website-toridownload.xyz-1f2937?style=flat-square" alt="Official Website"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg?style=flat-square" alt="License: MIT or Apache-2.0"></a>
   <a href="https://github.com/robijoychakma375-hash/tori-download-manager/issues"><img src="https://img.shields.io/github/issues/robijoychakma375-hash/tori-download-manager?style=flat-square" alt="Issues"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows" alt="Platform: Windows 10/11">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078D6?style=flat-square&logo=windows" alt="Platform: Windows 10/11 x64">
 </p>
 
 ---
 
 ## Overview
 
-**TORI Download Manager** is an open-source, resilient Windows desktop download manager engineered for raw speed, data integrity, and broad media compatibility. Powered by a multi-threaded Rust/Tokio asynchronous core and a lightweight Tauri v2 interface, TORI accelerates direct file transfers up to 32 parallel connections, captures and remuxes streaming video manifests (HLS and MPEG-DASH), downloads torrents and magnet links, and pairs with Chromium browsers via a Manifest V3 extension.
+**TORI Download Manager V2.0.0 Stable** is a free, open-source Windows desktop download manager engineered for transfer speed, crash-proof checkpoint recovery, and seamless browser media capture. Powered by the **Download System V2** Rust/Tokio engine and a unified **Red Neon Dark** Tauri v2 interface, TORI accelerates direct HTTP/HTTPS downloads across up to 32 parallel byte-range streams, captures and remuxes HLS/MPEG-DASH video streams, downloads torrents and magnet links, and integrates natively with **Firefox**, **Google Chrome**, and **Microsoft Edge**.
+
+---
+
+## What's New in V2.0.0
+
+- **Exclusive Red Neon Dark Interface:** Unified workspace styling across the main dashboard, custom titlebar, compact Floating Download Progress Popup, Settings, External Tools Update Manager, and About modal using the original TORI logo identity.
+- **Download System V2 Engine & Checkpoint Recovery:** Crash-resilient SQLite WAL chunk checkpoints, consistent pause/resume and `EngineError::Cancelled` semantics, automatic Windows user Downloads directory resolution, and strict HTTP `Content-Range` / `ETag` continuity verification.
+- **Self-Contained Clean-Windows Runtime (`+crt-static`):** All Windows x64 first-party executables (`tori-download-manager.exe`, `tdm-native-host.exe`, `tdm-cli.exe`, `tdm-process-guard.exe`) use static MSVC CRT linkage and run cleanly on fresh Windows 10/11 installations with zero external Visual C++ Redistributable dependencies.
+- **Hardened Win32 Process Guard (`tdm-process-guard.exe`):** Verifies executable path, file identity, user SID, PID creation time, and reparse points with verified-window graceful `WM_CLOSE` handling before upgrades or repairs, never terminating unrelated processes.
+- **Responsive External Tools Update Manager:** Cryptographically verifies signed manifests and independently updates/rolls back bundled `yt-dlp`, `FFmpeg`, and `FFprobe`.
 
 ---
 
 ## Key Features
 
-- ⚡ **Multi-Segment Ranged Transfers:** Up to 32 concurrent HTTP/HTTPS byte-range streams per download with dynamic segment boundary rebalancing and zero-byte resume leakage.
-- 🎬 **HLS & MPEG-DASH Remuxing:** Native manifest parsing (`.m3u8`, `.mpd`) with automated multi-stream segmented downloading and lossless FFmpeg stream-copy container merging.
-- 🧲 **BitTorrent & Magnet Links:** Integrated peer-to-peer downloading powered by `librqbit`.
-- 🧩 **Manifest V3 Browser Companion:** One-click media detection for Chrome and Microsoft Edge with zero-trust local authentication and DNS-rebinding defense.
-- 🔔 **Floating Download Toast:** Independent, always-on-top, resizable native notification card with live transfer speed, progress ring, and responsive controls.
-- 🛡️ **Crash-Resilient State:** Transactional SQLite WAL metadata persistence guaranteeing exact resume points across abrupt process exits or system restarts.
-- 📥 **System Tray & Background Persistence:** Close-to-tray background execution keeping active transfers running with Win32 working set memory trimming under 27 MB.
-- 🔒 **Cryptographically Signed Auto-Updates:** In-app updates verified via Ed25519 Minisign signatures with an active-download safety collision guard.
-- 📦 **100% Self-Contained Installer:** Bundles all required runtime dependencies (FFmpeg, FFprobe, yt-dlp, native messaging host) into a single offline NSIS setup.
+- **Multi-Segment Ranged Transfers:** Up to 32 concurrent HTTP/HTTPS byte-range connections per download with dynamic segment boundary rebalancing and verified offset resume.
+- **HLS & MPEG-DASH Stream Remuxing:** Native `.m3u8` and `.mpd` manifest parsing with parallel segment fetching and lossless FFmpeg stream-copy merging.
+- **BitTorrent & Magnet Links:** Integrated peer-to-peer downloading powered by `librqbit`.
+- **Browser Companion v1.0.11 (Firefox, Chrome & Edge):** Officially Mozilla-signed Firefox Add-on (`.xpi`) and Chromium Manifest V3 extension (`.zip`) with `isTrusted` overlay media picker (`SEC-35-04`), scoped pairing tokens, and stdio Native Messaging (`tdm-native-host.exe`).
+- **Floating Download Progress Popup:** Independent, always-on-top subwindow showing live connection throughput, segmented part bars, speed limiter tab, completion actions, and Pause/Cancel controls.
+- **System Tray & Background Persistence:** Close-to-tray background execution keeps active transfers running cleanly with Win32 working set memory trimming.
+- **Mandatory Ed25519 Signed Auto-Updates:** In-app updates strictly verify Minisign Ed25519 signatures (key ID `CDC23D8CC8DA5397`) before running upgrades, with active-download protection.
+- **100% Self-Contained Offline Setup:** Bundles `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe`, `tdm-native-host.exe`, `tdm-cli.exe`, and `tdm-process-guard.exe` in one standalone NSIS installer.
 
 ---
 
 ## Screenshots
 
+### Main Dashboard (Red Neon Dark Theme)
+
 <p align="center">
-  <strong>TORI Desktop Interface</strong><br>
-  <img src="docs/screenshots/gate12_6_production_launch_verified.png" alt="TORI Desktop Interface" width="850">
+  <img src="docs/screenshots/v2/01-main-dashboard.png" alt="TORI Download Manager V2.0.0 Main Dashboard in Red Neon Dark Theme" width="850">
+</p>
+
+### Active Downloading & Live Progress
+
+<p align="center">
+  <img src="docs/screenshots/v2/02-downloading-progress.png" alt="TORI Download Manager V2.0.0 Active Downloading and Speed Graph" width="850">
+</p>
+
+### Floating Download Progress Popup
+
+<p align="center">
+  <img src="docs/screenshots/v2/05-download-progress-popup.png" alt="TORI Download Manager V2.0.0 Floating Download Progress Popup" width="460">
+</p>
+
+### Browser Companion Media Detection Overlay
+
+<p align="center">
+  <img src="docs/screenshots/v2/06-browser-companion-overlay.png" alt="TORI Browser Companion v1.0.11 Media Detection Overlay" width="850">
+</p>
+
+### Settings — Download Engine & External Tools
+
+<p align="center">
+  <img src="docs/screenshots/v2/03-settings-download-engine.png" alt="TORI V2.0.0 Settings Download Engine" width="850">
 </p>
 
 <p align="center">
-  <strong>Floating Download Toast & Real-Time Progress</strong><br>
-  <img src="docs/screenshots/gate12_5_2_toast_facebook_thumbnail.png" alt="Floating Download Toast" width="450">
+  <img src="docs/screenshots/v2/04-settings-external-tools.png" alt="TORI V2.0.0 Settings External Tools Update Manager" width="850">
 </p>
 
+### About TORI Download Manager V2.0.0
+
 <p align="center">
-  <strong>Browser Companion Media Detection Overlay</strong><br>
-  <img src="design/gate12_9_2_browser_overlay_verified.png" alt="Browser Companion Media Detection" width="850">
+  <img src="docs/screenshots/v2/07-about-v2.png" alt="TORI Download Manager Version 2.0.0 About Window" width="850">
 </p>
 
 ---
 
-## Installation (Windows)
+## Installation & Upgrade (Windows)
 
-### Official Setup Package
+### Download V2.0.0 Stable
 
-1. Download the latest installer from [GitHub Releases](https://github.com/robijoychakma375-hash/tori-download-manager/releases):
-   - `TORI Download Manager_1.0.0_x64-setup.exe`
-2. Run the installer. It will:
-   - Install TORI Download Manager into `%LOCALAPPDATA%\Programs\TORI Download Manager`
-   - Install bundled companion dependencies (`bin/ffmpeg.exe`, `bin/ffprobe.exe`, `bin/yt-dlp.exe`, `bin/tdm-native-host.exe`, `bin/tdm-cli.exe`)
-   - Register the Chromium Native Messaging host manifest for Chrome and Microsoft Edge
-   - Create Start Menu and Desktop shortcuts
-3. Launch **TORI Download Manager** from the Start Menu.
+Download directly from [GitHub Releases (`v2.0.0`)](https://github.com/robijoychakma375-hash/tori-download-manager/releases/tag/v2.0.0) or the official website [toridownload.xyz](https://toridownload.xyz/):
+
+- **Windows x64 NSIS Installer (`115.1 MB`):**
+  [TORI.Download.Manager_2.0.0_x64-setup.exe](https://github.com/robijoychakma375-hash/tori-download-manager/releases/download/v2.0.0/TORI.Download.Manager_2.0.0_x64-setup.exe)
+- **Expected Installer SHA-256:**
+  `dd2a8715dfcf3e606b6075834ade75a38d7d30f5b4ed8ce3c509d93f184f8150` ([`SHA256SUMS.txt`](https://github.com/robijoychakma375-hash/tori-download-manager/releases/download/v2.0.0/SHA256SUMS.txt))
+
+Verify your downloaded installer in PowerShell before running it:
+
+```powershell
+Get-FileHash .\TORI.Download.Manager_2.0.0_x64-setup.exe -Algorithm SHA256
+```
+
+### Authenticode & Windows SmartScreen Notice
+
+> **Important Security Transparency (`Authenticode: NotSigned`):**
+> Because TORI Download Manager is completely free and open source without paid commercial code-signing certificates, the Windows NSIS installer and binaries are currently distributed **unsigned (`NotSigned`)**. Microsoft Defender SmartScreen may display an **"Unknown Publisher"** prompt on first launch. Verify the installer's SHA-256 checksum against [`SHA256SUMS.txt`](https://github.com/robijoychakma375-hash/tori-download-manager/releases/download/v2.0.0/SHA256SUMS.txt) before selecting **More info -> Run anyway**.
+>
+> All in-app auto-updates remain strictly protected by mandatory **Ed25519 Minisign signature verification** (`CDC23D8CC8DA5397`) verified locally before installation.
+
+### Setup & Upgrading from v1.x
+
+1. Run `TORI.Download.Manager_2.0.0_x64-setup.exe` (clean Windows 10/11 64-bit; no external Visual C++ Redistributable required).
+2. The installer automatically:
+   - Installs TORI per-user to `%LOCALAPPDATA%\TORI Download Manager`
+   - Places bundled utilities in `%LOCALAPPDATA%\TORI Download Manager\bin\` (`ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe`, `tdm-native-host.exe`, `tdm-cli.exe`, `tdm-process-guard.exe`)
+   - Registers Native Messaging host manifests for Firefox, Chrome, and Microsoft Edge under `HKCU\Software\...`
+   - Creates Start Menu and Desktop shortcuts
+3. **Upgrading from v1.0.9 or earlier:**
+   - You can upgrade either via the in-app **About / Updates -> Check for updates** flow (Ed25519 verified) or by running the V2.0.0 NSIS installer directly.
+   - `tdm-process-guard.exe` safely closes running TORI instances matching the installation directory before updating binaries.
+   - Your existing SQLite download history (`%APPDATA%\tori-download-manager\tdm_storage.sqlite`), incomplete `.tdm-part` transfers, and settings are migrated automatically. Legacy multi-theme preferences migrate cleanly to the unified Red Neon Dark interface.
 
 ---
 
-## Browser Extension Setup (Chrome & Edge)
+## Browser Companion Setup (v1.0.11 — Firefox, Chrome & Edge)
 
-The browser companion enables one-click media detection and transfer interception directly from web pages.
+Companion **v1.0.11** supports Mozilla Firefox, Google Chrome, and Microsoft Edge via stdio Native Messaging (`tdm-native-host.exe`):
 
-### Installation from Release ZIP
-
-1. Download `tori-download-manager-extension-v1.0.0.zip` from [GitHub Releases](https://github.com/robijoychakma375-hash/tori-download-manager/releases).
-2. Extract the archive into a folder on your system.
-3. Open your browser's extension management page:
-   - **Google Chrome:** Navigate to `chrome://extensions/`
-   - **Microsoft Edge:** Navigate to `edge://extensions/`
-4. Toggle **Developer mode** ON in the top right / left sidebar.
-5. Click **Load unpacked** and select the extracted folder.
-6. The extension icon will appear in the toolbar. It will automatically connect to the TORI desktop engine on `127.0.0.1:6800`.
+- **Mozilla Firefox (Officially Signed `.xpi`):**
+  1. Install directly from [toridownload.xyz](https://toridownload.xyz/#extension) or download [`tori-companion-v1.0.11-firefox-signed.xpi`](https://github.com/robijoychakma375-hash/tori-download-manager/releases/download/extension-v1.0.11/tori-companion-v1.0.11-firefox-signed.xpi).
+  2. Open `about:addons` (`Ctrl+Shift+A`) -> gear icon -> **Install Add-on From File...** and select the downloaded `.xpi`.
+- **Google Chrome & Microsoft Edge (Manifest V3 `.zip`):**
+  1. Download [`tori-companion-v1.0.11-chromium.zip`](https://github.com/robijoychakma375-hash/tori-download-manager/releases/download/extension-v1.0.11/tori-companion-v1.0.11-chromium.zip) from the [`extension-v1.0.11`](https://github.com/robijoychakma375-hash/tori-download-manager/releases/tag/extension-v1.0.11) release and extract it to a permanent folder.
+  2. Navigate to `chrome://extensions/` (Chrome) or `edge://extensions/` (Edge).
+  3. Enable **Developer mode**, click **Load unpacked**, and select the extracted folder containing `manifest.json`.
+- **Auto-Pairing:** The extension automatically pairs with TORI Desktop through Native Messaging (`com.tori.download_manager`), exchanging a scoped API token and active local server port (`127.0.0.1`).
 
 ---
 
 ## Building from Source
 
-### Prerequisites
+### Prerequisites (Windows 10/11 x64)
 
-Ensure the following tools are installed on your Windows development environment:
-- **Rust & Cargo:** Stable 1.80+ (MSVC toolchain: `x86_64-pc-windows-msvc`)
-- **Node.js:** v18 or later with `npm`
-- **Tauri CLI:** v2 (`cargo install tauri-cli`)
+- **Rust & Cargo:** Stable toolchain (`x86_64-pc-windows-msvc`)
+- **Visual Studio 2022 Build Tools:** MSVC v143 x64/x86 compiler & Windows 11 SDK
+- **Node.js:** v20+ with `npm`
+- **Tauri CLI:** v2 (`cargo install tauri-cli` or `npm exec tauri`)
 - **NSIS:** 3.x (required for packaging the Windows installer)
-- **C++ Build Tools:** Visual Studio 2022 C++ x64/x86 build tools
+- **Bundled external tools:** `resources/bin/{ffmpeg.exe, ffprobe.exe, yt-dlp.exe}` (staged during release packaging)
 
 ### Build Steps
 
 1. **Clone the repository:**
-   ```bash
+   ```powershell
    git clone https://github.com/robijoychakma375-hash/tori-download-manager.git
    cd tori-download-manager
    ```
 
-2. **Install frontend dependencies:**
-   ```bash
+2. **Install frontend dependencies and compile the React UI:**
+   ```powershell
    npm --prefix ui install
-   ```
-
-3. **Build companion executables:**
-   ```bash
-   cargo build --release --bin tdm-cli --bin tdm-native-host
-   ```
-
-4. **Compile React frontend:**
-   ```bash
    npm --prefix ui run build
    ```
 
-5. **Build the desktop application:**
-   ```bash
-   cargo tauri build --no-bundle
+3. **Build Windows companion executables (with static MSVC CRT for clean-Windows distribution):**
+   ```powershell
+   $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
+   cargo build --release -p tdm-native-host -p tdm-cli -p tdm-process-guard
    ```
-   The standalone executable will be located at:
-   `target/release/tori-download-manager.exe`
 
-6. **Build the full NSIS self-contained installer:**
-   ```bash
-   cargo tauri build --bundles nsis
+4. **Build the desktop application or full NSIS installer:**
+   ```powershell
+   cargo tauri build --no-bundle
+   # Or run the release packaging pipeline for the full NSIS setup:
+   # pwsh/powershell -File scripts\build_nsis_installer.ps1
    ```
-   The generated installer will be located at:
-   `target/release/bundle/nsis/TORI Download Manager_1.0.0_x64-setup.exe`
+   Standalone executable output: `target/release/tori-download-manager.exe`  
+   NSIS installer output: `target/release/bundle/nsis/TORI Download Manager_2.0.0_x64-setup.exe`
 
 ---
 
@@ -142,43 +191,46 @@ Ensure the following tools are installed on your Windows development environment
 
 ```mermaid
 flowchart TD
-    subgraph Browser ["Chromium Browser (Chrome / Edge)"]
-        EXT["TORI Companion Extension (MV3)"]
+    subgraph Browsers ["Browsers (Firefox Signed XPI / Chrome & Edge MV3)"]
+        EXT["TORI Companion Extension (v1.0.11)"]
     end
 
-    subgraph Desktop ["TORI Desktop Engine (Rust / Tauri v2)"]
-        NM["Native Messaging Host (tdm-native-host)"]
-        HTTP["Local HTTP / SSE API (Port 6800)"]
-        CORE["TDM Engine Core (Tokio Async Runtime)"]
-        SQL["SQLite Database (WAL Mode)"]
-        UI["Tauri UI (React / TypeScript / Vite)"]
-        TOAST["Floating Toast Window (Tauri Subwindow)"]
+    subgraph Desktop ["TORI Desktop Engine V2 (Rust / Tauri v2)"]
+        NM["Native Messaging Host (tdm-native-host.exe)"]
+        HTTP["Local Authenticated HTTP / SSE API"]
+        CORE["TDM Core V2 Engine (Tokio Async Runtime)"]
+        SQL["SQLite Database (WAL Mode + Checkpoints)"]
+        UI["Tauri UI (React 18 / TypeScript / Red Neon Dark)"]
+        POP["Floating Download Progress Popup"]
+        GUARD["Win32 Identity Process Guard (tdm-process-guard.exe)"]
     end
 
-    subgraph External ["Bundled Runtime Helpers"]
-        FF["FFmpeg / FFprobe (Stream-Copy)"]
-        YT["yt-dlp (Extractor Engine)"]
+    subgraph External ["Bundled & Updatable Runtime Helpers"]
+        FF["FFmpeg / FFprobe (Stream-Copy & Probe)"]
+        YT["yt-dlp (Media Extraction)"]
     end
 
-    EXT -->|Native Messaging IPC| NM
-    EXT -->|REST / SSE API| HTTP
+    EXT -->|Stdio Native Messaging| NM
+    EXT -->|Authenticated REST / SSE| HTTP
     NM --> CORE
     HTTP --> CORE
     CORE --> SQL
     CORE --> UI
-    CORE --> TOAST
+    CORE --> POP
     CORE -->|Subprocess Pipes| FF
     CORE -->|Subprocess Pipes| YT
+    GUARD -.->|Safe Shutdown on Install/Upgrade| Desktop
 ```
 
-### Architecture Highlights
+### Workspace Crates & Modules
 
-- **`crates/tdm-core`**: Core download engine implementing multi-segment HTTP chunking, dynamic bandwidth governors, HLS/DASH manifest parsers, torrent transfer orchestration, and crash recovery.
-- **`crates/tdm-native-host`**: Native Messaging companion hosting length-prefixed standard I/O IPC and a local authenticated Axum HTTP/SSE server on `127.0.0.1:6800`.
-- **`crates/tdm-cli`**: Headless command-line download tool for headless automation and testing.
-- **`src-tauri`**: Tauri v2 application bridge integrating Windows System Tray, Win32 memory working set trimming, multi-window management, and Ed25519 auto-updater.
-- **`ui`**: Production React 18 interface with custom titlebar, dark mode tokens, and real-time speed graphing.
-- **`extension`**: Manifest V3 extension featuring automatic stream detection, format picker popups, and secure auto-pairing.
+- **`crates/tdm-core`**: Download System V2 core orchestrating ranged chunk transfers, coordinator pause/resume state machines, SQLite WAL migrations/checkpoints, HLS/DASH stream processing, `librqbit` torrents, and the signed External Tools Update Manager.
+- **`crates/tdm-native-host`**: Length-prefixed stdio Native Messaging host bridging Firefox/Chrome/Edge companions to the Desktop engine and local HTTP/SSE API.
+- **`crates/tdm-cli`**: Command-line download utility sharing the `tdm-core` engine.
+- **`crates/tdm-process-guard`**: Fail-closed Win32 executable identity, SID, creation-time, reparse-point, and verified-window shutdown guard used by NSIS install/uninstall/upgrade hooks.
+- **`src-tauri`**: Tauri v2 backend managing isolated QA profiles, System Tray lifecycle, floating Download Progress Popups, custom window chrome, and Ed25519 Minisign auto-updates.
+- **`ui`**: Production React 18 / TypeScript / Vite frontend implementing the unified Red Neon Dark interface.
+- **`extension` & `extension/firefox`**: Manifest V3 Chrome/Edge companion and Mozilla-signed Firefox extension featuring `isTrusted` overlay detection, stream format picker, and automatic Native Messaging pairing.
 
 ---
 
@@ -188,37 +240,29 @@ TORI Download Manager is open source and dual-licensed under either:
 - **MIT License** ([`LICENSE-MIT`](LICENSE-MIT) or [opensource.org/licenses/MIT](https://opensource.org/licenses/MIT))
 - **Apache License, Version 2.0** ([`LICENSE-APACHE`](LICENSE-APACHE) or [apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0))
 
-### Bundled Third-Party Components
-
-Detailed third-party notices and licenses are documented in [`resources/LICENSE-THIRD-PARTY.txt`](resources/LICENSE-THIRD-PARTY.txt):
-
-1. **FFmpeg & FFprobe:** Licensed under the GNU General Public License v3 (GPLv3). Bundled as standalone, unmodified companion executables invoked via standard operating system process pipes. Source code availability:
-   - Official FFmpeg repository: [ffmpeg.org/download.html](https://ffmpeg.org/download.html)
-   - Autobuild recipes: [github.com/yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds)
-2. **yt-dlp:** Released into the Public Domain under The Unlicense ([github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)).
-3. **librqbit:** BitTorrent client engine licensed under the Apache License 2.0 ([github.com/ikatson/librqbit](https://github.com/ikatson/librqbit)).
+See [`LICENSE`](LICENSE) and [`resources/LICENSE-THIRD-PARTY.txt`](resources/LICENSE-THIRD-PARTY.txt) for complete notices, including bundled binaries (`FFmpeg` / `FFprobe` under GPLv3, `yt-dlp` under The Unlicense, and `librqbit` under Apache-2.0).
 
 ---
 
 ## Contributing
 
-Contributions, bug reports, and suggestions are welcome!
+Contributions, bug reports, and pull requests are welcome:
 
 1. Fork the repository on GitHub.
-2. Create a feature branch: `git checkout -b feature/my-new-feature`.
-3. Ensure formatting and clippy checks pass:
-   ```bash
+2. Create a feature branch: `git checkout -b feature/my-change`.
+3. Verify formatting, linting, and tests:
+   ```powershell
    cargo fmt --all -- --check
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
+   npm --prefix ui run typecheck
+   npm --prefix ui run test
    ```
-4. Commit your changes: `git commit -m "feat: add my new feature"`.
-5. Push to the branch: `git push origin feature/my-new-feature`.
-6. Open a Pull Request.
+4. Commit and open a Pull Request against `master`.
 
 ---
 
 ## Feedback & Issues
 
-- For bug reports and feature requests, please use [GitHub Issues](https://github.com/robijoychakma375-hash/tori-download-manager/issues).
-- For release notes and changelogs, consult [`RELEASE_NOTES.md`](RELEASE_NOTES.md) and [`CHANGELOG.md`](CHANGELOG.md).
+- Report bugs or feature requests via [GitHub Issues](https://github.com/robijoychakma375-hash/tori-download-manager/issues).
+- Consult [`RELEASE_NOTES.md`](RELEASE_NOTES.md) and [`CHANGELOG.md`](CHANGELOG.md) for detailed release history.
